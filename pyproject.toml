@@ -1,0 +1,44 @@
+[tool.poetry]
+name = "Shrimp Ripper"
+version = "0.2.0"
+description = "This program will recognise you messing up your neck and give you a warning and a way to track your progress."
+authors = ["Mike Loomans <mikeloomans@protonmail.com>"]
+homepage = "https://gitlab.com/lagri/shrimp-ripper"
+readme = "README.md"
+license = "MIT LICENSE"
+packages = [
+    { include = "shrimp_ripper"}
+]
+
+[tool.poetry.dependencies]
+opencv-python = "4.11.0.86"
+customtkinter = "5.2.2"
+Pillow = "*"
+plyer= "2.1.0"
+pystray = "0.19.5"
+mediapipe="0.10.32"
+#pytest= "8.4.1"
+
+python = ">=3.11.4,<3.16"
+
+[tool.poetry.scripts]
+ShrimpRipper = "shrimp_ripper.main:main"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+log_cli = true
+log_cli_level = "DEBUG"
+log_cli_format = "%(asctime)s [%(levelname)8s] %(message)s (%(filename)s:%(lineno)s)"
+log_cli_date_format = "%Y-%m-%d %H:%M:%S"
+markers = [
+    "main: Tests like these require downloading of a lot of data and computational resources. ')",
+    "serial",
+]
+
+
+[tool.poetry-pyinstaller-plugin.targets]
+my-api = { source = "postucor/main.py", type = "onefile", bundle = true }
+

@@ -1,0 +1,548 @@
+import os
+
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"  # Suppress TF logs
+os.environ["GLOG_minloglevel"] = "3"  # Suppress Google logging
+os.environ["OPENCV_LOG_LEVEL"] = "OFF"  # Suppress OpenCV logging
+
+import time
+import threading
+from collections import deque
+from PIL import Image, ImageDraw, ImageFont
+import pystray
+from pystray import MenuItem as item
+
+import customtkinter as ctk
+from plyer import notification
+
+from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
+from shrimp_ripper.database.db_logic import Database
+from shrimp_ripper.eyes.reminders import ReminderManager
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.frames.about_frame import AboutFrame
+from shrimp_ripper.gui.frames.dashboard_frame import DashboardFrame
+from shrimp_ripper.gui.frames.feed_frame import FeedFrame
+from shrimp_ripper.gui.frames.settings_frame import SettingsFrame
+from shrimp_ripper.gui.frames.reminders_frame import RemindersFrame
+from shrimp_ripper.gui.sidebar import Sidebar
+
+
+class ShrimpRipperApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Shrimp Ripper")
+        self.geometry("1100x700")
+        ctk.set_appearance_mode("light")
+
+        self.font_family = FONT_FAMILY
+        self.configure(fg_color=COLORS["bg"])
+
+        # Settings
+        self.settings = {
+            "enable_sound": True,
+            "use_brightness": False,
+            "threshold": 60.0,
+            "grace_period": 30,
+            "fps": 5,
+            "show_video": False,
+            "reminders_enabled": True,
+            "reminder_interval": 30,  # Default 30 minutes
+            "camera_index": 0,
+        }
+
+        # Database & Logic
+        self.db = Database()
+        self.db.compact_old_data()  # Compact old data on startup
+        self.analyzer = None
+        self.reminder_manager = ReminderManager()
+        self.is_tracking = False
+        self.current_score = 100.0
+        self.last_notification_time = 0
+        self.notification_cooldown = 5.0
+        self.bad_posture_start_time = 0
+        self.last_reminder_time = time.time()
+
+        # Face-touch alert state
+        self.face_touch_start_time = 0
+        self.last_face_touch_notification_time = 0
+        self.face_touch_grace = 0.5  # seconds of continuous touch before alert
+        self.face_touch_cooldown = 10.0  # seconds between alerts
+
+        self.score_buffer = []
+        # Calculate maxlen based on fps: 10 seconds * fps
+        self.rolling_buffer = deque(maxlen=self.settings["fps"] * 10)
+        self.last_db_save_time = time.time()
+
+        # UI Variables for modular frames
+        self.sound_var = ctk.BooleanVar(value=self.settings["enable_sound"])
+        self.bright_var = ctk.BooleanVar(value=self.settings["use_brightness"])
+        self.video_var = ctk.BooleanVar(value=self.settings["show_video"])
+        self.reminder_var = ctk.BooleanVar(value=self.settings["reminders_enabled"])
+
+        self.sidebar_visible = True
+        self.setup_sidebar()
+        self.init_main_area()
+
+        # Tray Icon
+        self.tray_icon = None
+        self.setup_tray()
+
+        # Start reminder loop
+        self.check_reminders()
+
+    def setup_sidebar(self):
+        self.sidebar = Sidebar(self, controller=self)
+        self.sidebar.pack(side="left", fill="y")
+
+    def toggle_sidebar(self):
+        self.sidebar.toggle_sidebar()
+
+    def init_main_area(self):
+        self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_frame.pack(
+            side="right", fill="both", expand=True, padx=(10, 10), pady=30
+        )
+
+        self.feed_frame = FeedFrame(self.main_frame, self)
+        self.dashboard_frame = DashboardFrame(self.main_frame, self)
+        self.reminders_frame = RemindersFrame(self.main_frame, self)
+        self.settings_frame = SettingsFrame(self.main_frame, self)
+        self.about_frame = AboutFrame(self.main_frame)
+
+        # Show initial frame
+        self.show_feed()
+
+    def show_feed(self):
+        self.hide_all_frames()
+        self.feed_frame.pack(fill="both", expand=True)
+        self.sidebar.set_active_button(self.sidebar.nav_feed)
+
+    def show_dashboard(self):
+        self.hide_all_frames()
+        self.dashboard_frame.pack(fill="both", expand=True)
+        self.sidebar.set_active_button(self.sidebar.nav_dashboard)
+        self.dashboard_frame.refresh_dashboard()
+
+    def show_reminders(self):
+        self.hide_all_frames()
+        self.reminders_frame.pack(fill="both", expand=True)
+        self.sidebar.set_active_button(self.sidebar.nav_reminders)
+
+    def show_settings(self):
+        self.hide_all_frames()
+        self.settings_frame.pack(fill="both", expand=True)
+        self.sidebar.set_active_button(self.sidebar.nav_settings)
+
+    def show_about(self):
+        self.hide_all_frames()
+        self.about_frame.pack(fill="both", expand=True)
+        self.sidebar.set_active_button(self.sidebar.nav_about)
+
+    def hide_all_frames(self):
+        self.feed_frame.pack_forget()
+        self.dashboard_frame.pack_forget()
+        self.reminders_frame.pack_forget()
+        self.settings_frame.pack_forget()
+        self.about_frame.pack_forget()
+
+    def update_settings(self):
+        was_sound_enabled = self.settings.get("enable_sound", False)
+        self.settings["enable_sound"] = self.sound_var.get()
+
+        if self.settings["enable_sound"] and not was_sound_enabled:
+            # Play alert sound once when activated
+            try:
+                notification.notify(
+                    title="Shrimp Ripper",
+                    message="Sound alerts enabled",
+                    app_name="Shrimp Ripper",
+                    timeout=5,
+                )
+            except Exception:
+                pass
+
+        self.settings["use_brightness"] = self.bright_var.get()
+        self.settings["show_video"] = self.video_var.get()
+        self.settings["reminders_enabled"] = self.reminder_var.get()
+        # Update rolling buffer size if FPS changed
+        if hasattr(self, "rolling_buffer"):
+            new_maxlen = self.settings["fps"] * 10
+            if self.rolling_buffer.maxlen != new_maxlen:
+                self.rolling_buffer = deque(self.rolling_buffer, maxlen=new_maxlen)
+
+    def calibrate_baseline(self):
+        if not self.analyzer:
+            self.analyzer = PostureAnalyzer(camera_index=self.settings["camera_index"])
+
+        # Disable button during calibration
+        self.settings_frame.calibrate_button.configure(
+            state="disabled", text="Calibrating..."
+        )
+        self.update()
+
+        result = self.analyzer.calibrate()
+
+        if result:
+            # Update settings and UI
+            self.settings_frame.calibrate_button.configure(
+                state="normal",
+                text="Calibrate ideal posture",
+                fg_color=COLORS["success"],
+            )
+            self.after(
+                2000,
+                lambda: self.settings_frame.calibrate_button.configure(
+                    fg_color=COLORS["accent"]
+                ),
+            )
+        else:
+            self.settings_frame.calibrate_button.configure(
+                state="normal",
+                text="Calibration failed - Try Again",
+                fg_color=COLORS["danger"],
+            )
+            self.after(
+                2000,
+                lambda: self.settings_frame.calibrate_button.configure(
+                    fg_color=COLORS["accent"]
+                ),
+            )
+
+    def toggle_tracking(self):
+        if not self.is_tracking:
+            # Auto-calibrate when starting
+            self.calibrate_baseline()
+
+            self.analyzer.set_fps(self.settings["fps"])
+            self.is_tracking = True
+            self.score_buffer = []
+            self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
+            self.rolling_buffer.append(100.0)  # Initial score
+            self.last_db_save_time = time.time()
+            self.feed_frame.update_tracking_button(True)
+            self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
+            self.update_video()
+        else:
+            self.is_tracking = False
+            # Save remaining buffer
+            if self.score_buffer:
+                avg_score = sum(self.score_buffer) / len(self.score_buffer)
+                self.db.save_score(avg_score)
+                self.score_buffer = []
+
+            if self.analyzer:
+                self.analyzer.release()
+                self.analyzer = None
+            self.feed_frame.update_tracking_button(False)
+            self.feed_frame.update_status("Tracking Stopped")
+            self.feed_frame.update_video_feed(
+                status_text="Camera feed not active",
+                text_color=COLORS["sidebar_active"],
+            )
+
+    def update_video(self):
+        if not self.is_tracking:
+            return
+
+        result = self.analyzer.get_frame_data()
+        if result:
+            frame, data = result
+            # Update rolling average (10 samples for 1s interval * 10s = 10 samples)
+            # Actually self.settings["fps"] tells us how many samples per second.
+            # If fps is 5, 10 seconds is 50 samples.
+            self.rolling_buffer.append(data["score"])
+            self.current_score = sum(self.rolling_buffer) / len(self.rolling_buffer)
+
+            self.feed_frame.update_score(self.current_score, self.settings["threshold"])
+            self.update_tray_icon()
+
+            # Save score to DB (buffered by minute) if not in rest mode
+            if not data.get("in_rest_mode", False):
+                self.score_buffer.append(self.current_score)
+            if time.time() - self.last_db_save_time >= 60:
+                if self.score_buffer:
+                    avg_score = sum(self.score_buffer) / len(self.score_buffer)
+                    self.db.save_score(avg_score)
+                    self.score_buffer = []
+                self.last_db_save_time = time.time()
+
+            # Check for bad posture
+            if self.current_score < self.settings["threshold"]:
+                if self.bad_posture_start_time == 0:
+                    self.bad_posture_start_time = time.time()
+                if (
+                    time.time() - self.bad_posture_start_time
+                    >= self.settings["grace_period"]
+                ):
+                    self.notify_user()
+            else:
+                self.bad_posture_start_time = 0
+
+            # Check for face touching
+            if data.get("face_touching"):
+                if self.face_touch_start_time == 0:
+                    self.face_touch_start_time = time.time()
+                if time.time() - self.face_touch_start_time >= self.face_touch_grace:
+                    self.notify_face_touch(data.get("face_touch_hand"))
+            else:
+                self.face_touch_start_time = 0
+
+            if self.settings["show_video"]:
+                self.feed_frame.update_video_feed(frame=frame)
+            else:
+                # Prioritize messaging: face-touch > bad posture > normal
+                status_text = "Tracking Active (Video Hidden)"
+                text_color = COLORS["sidebar_active"]
+                if data.get("face_touching"):
+                    status_text = "⚠️ FACE TOUCH DETECTED ⚠️"
+                    text_color = COLORS["danger_text"]
+                elif self.current_score < self.settings["threshold"]:
+                    status_text = "⚠️ BAD POSTURE DETECTED ⚠️"
+                    text_color = COLORS["danger_text"]
+                self.feed_frame.update_video_feed(
+                    status_text=status_text, text_color=text_color
+                )
+
+            self.after(int(1000 / self.settings["fps"]), self.update_video)
+        else:
+            self.after(100, self.update_video)
+
+    def notify_user(self):
+        current_time = time.time()
+        if current_time - self.last_notification_time < self.notification_cooldown:
+            return
+
+        self.last_notification_time = current_time
+        self.db.save_warning()
+
+        if self.sound_var.get():
+            try:
+                notification.notify(
+                    title="Shrimp Ripper Alert",
+                    message="Your posture is slipping! Sit up straight.",
+                    app_name="Shrimp Ripper",
+                    timeout=20,
+                )
+            except Exception:
+                pass
+
+        if self.bright_var.get():
+            # Visual alert: flash the window background
+            self.configure(fg_color=COLORS["danger"])
+            self.after(500, lambda: self.configure(fg_color=COLORS["bg"]))
+
+    def notify_face_touch(self, which_hand=None):
+        """Alert the user when a hand is touching the face."""
+        current_time = time.time()
+        if (
+            current_time - self.last_face_touch_notification_time
+            < self.face_touch_cooldown
+        ):
+            return
+        self.last_face_touch_notification_time = current_time
+
+        hand_txt = f" ({which_hand} hand)" if which_hand else ""
+
+        if self.sound_var.get():
+            try:
+                notification.notify(
+                    title="Shrimp Ripper Face Touch Alert",
+                    message=f"Try to avoid touching your face{hand_txt}.",
+                    app_name="Shrimp Ripper",
+                    timeout=15,
+                )
+            except Exception:
+                pass
+
+        if self.bright_var.get():
+            # Brief flash in warning color
+            self.configure(fg_color=COLORS["danger"])
+            self.after(300, lambda: self.configure(fg_color=COLORS["bg"]))
+
+    def check_reminders(self):
+        if self.settings["reminders_enabled"]:
+            current_time = time.time()
+            elapsed_minutes = (current_time - self.last_reminder_time) / 60
+
+            if elapsed_minutes >= self.settings["reminder_interval"]:
+                self.trigger_reminder()
+                self.last_reminder_time = current_time
+
+        # Update RemindersFrame countdown if it's the current frame
+        if hasattr(self, "reminders_frame") and self.reminders_frame.winfo_manager():
+            self.reminders_frame.update_countdown()
+
+        # Check every 1 second for smoother countdown
+        self.after(1000, self.check_reminders)
+
+    def trigger_reminder(self):
+        message = self.reminder_manager.get_random_reminder()
+        try:
+            notification.notify(
+                title="Shrimp Ripper Reminder",
+                message=message,
+                app_name="Shrimp Ripper",
+                timeout=15,
+            )
+        except Exception:
+            pass
+
+    def on_closing(self):
+        if self.analyzer:
+            self.analyzer.release()
+        self.db.close()
+        if self.tray_icon:
+            self.tray_icon.stop()
+        self.destroy()
+
+    def setup_tray(self):
+        """Initializes the system tray icon with a context menu."""
+        self.tray_menu = pystray.Menu(
+            item("Shrimp Ripper Overview", self.show_overview_from_tray),
+            pystray.Menu.SEPARATOR,
+            item(self.get_tracking_text, self.toggle_tracking_from_tray),
+            item("Open App", self.show_app_from_tray, default=True),
+            pystray.Menu.SEPARATOR,
+            item("Quit", self.quit_from_tray),
+        )
+
+        # Create initial icon with score 100
+        image = self.create_tray_icon_image(100)
+        # Use a more standard name and title for better compatibility
+        self.tray_icon = pystray.Icon(
+            "shrimp_ripper", image, title="Shrimp Ripper", menu=self.tray_menu
+        )
+
+        # Create initial icon with score 100
+        image = self.create_tray_icon_image(100)
+        # Use a more standard name and title for better compatibility
+        self.tray_icon = pystray.Icon(
+            "postucor", image, title="Postucor", menu=self.tray_menu
+        )
+
+        # Set left-click action to Open App as a fallback. On some systems,
+        # clicking a tray icon only works if an action is explicitly defined.
+        self.tray_icon.action = self.show_app_from_tray
+
+        # Run tray icon in a separate thread
+        threading.Thread(target=self.tray_icon.run, daemon=True).start()
+
+    def get_tracking_text(self, item):
+        """Returns the appropriate text for the tracking toggle menu item."""
+        return "Stop Tracking" if self.is_tracking else "Start Tracking"
+
+    def toggle_tracking_from_tray(self, icon, item):
+        """Thread-safe call to toggle tracking from tray menu."""
+        self.after(0, self.toggle_tracking)
+
+    def show_app_from_tray(self, icon, item):
+        """Thread-safe call to show app from tray menu."""
+        self.after(0, self.ensure_visible)
+
+    def show_overview_from_tray(self, icon, item):
+        """Thread-safe call to show overview from tray."""
+        self.after(0, self.display_overview_notification)
+
+    def quit_from_tray(self, icon, item):
+        """Thread-safe call to quit from tray menu."""
+        self.after(0, self.on_closing)
+
+    def ensure_visible(self):
+        """Robustly brings the main window to front."""
+        if self.state() == "iconic" or not self.winfo_viewable():
+            self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def display_overview_notification(self):
+        """Displays a notification with current status and basic functionality overview."""
+        status = "Active" if self.is_tracking else "Stopped"
+        msg = (
+            f"Shrimp Ripper is {status}.\n"
+            f"Current Posture Score: {int(self.current_score)}%\n\n"
+            "- Start/Stop tracking via tray menu.\n"
+            "- Maintain high score to avoid alerts.\n"
+            "- Click Open App to see your dashboard."
+        )
+        try:
+            notification.notify(
+                title="Shrimp Ripper Overview",
+                message=msg,
+                app_name="Shrimp Ripper",
+                timeout=8,
+            )
+        except Exception:
+            pass
+
+    def create_tray_icon_image(self, score):
+        """Generates a dynamic icon image with the current score and a circle diagram."""
+        width = 64
+        height = 64
+        # Use transparent background
+        image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        dc = ImageDraw.Draw(image)
+
+        threshold = self.settings["threshold"]
+        color = COLORS["success_text"] if score >= threshold else COLORS["danger_text"]
+
+        margin = 4
+        # Draw background gray circle for the full track
+        dc.ellipse(
+            [margin, margin, width - margin, height - margin],
+            outline="#E5E7EB",
+            width=6,
+        )
+
+        # Draw progress arc
+        # In Pillow, start=0 is at 3 o'clock, we want 12 o'clock, so start=-90
+        start_angle = -90
+        extent = (score / 100.0) * 360
+        dc.arc(
+            [margin, margin, width - margin, height - margin],
+            start=start_angle,
+            end=start_angle + extent,
+            fill=color,
+            width=6,
+        )
+
+        # Load a font
+        try:
+            # Try to find a system font
+            font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
+        except Exception:
+            try:
+                font = ImageFont.truetype("arialbd.ttf", 28)
+            except Exception:
+                font = ImageFont.load_default()
+
+        # Draw score text
+        text = str(int(score))
+        if hasattr(dc, "textbbox"):
+            bbox = dc.textbbox((0, 0), text, font=font)
+            w = bbox[2] - bbox[0]
+            h = bbox[3] - bbox[1]
+        else:
+            w, h = dc.textsize(text, font=font)
+
+        dc.text(((width - w) / 2, (height - h) / 2 - 2), text, font=font, fill=color)
+
+        return image
+
+    def update_tray_icon(self):
+        """Updates the tray icon image with the current score."""
+        if self.tray_icon:
+            self.tray_icon.icon = self.create_tray_icon_image(self.current_score)
+
+    def toggle_window(self):
+        """Toggles the main window visibility."""
+        if self.state() == "iconic" or not self.winfo_viewable():
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        else:
+            self.withdraw()
+
+
+if __name__ == "__main__":
+    app = ShrimpRipperApp()
+    app.protocol("WM_DELETE_WINDOW", app.on_closing)
+    app.mainloop()

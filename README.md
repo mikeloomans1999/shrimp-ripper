@@ -1,0 +1,87 @@
+# Shrimp Ripper
+
+Programmers have this weird tendency to transform into shrimp the moment a hard problem is presented.
+You will crane your neck forward, press your face to the screen, and stare at your code hoping to gain some deeper insight.
+The only thing you gain is a messed-up neck and a quasimodo-like appearance.
+This program recognizes when you are compromising your posture, gives you an alert, and provides a way to track your progress over time.
+
+## Overview behind the methods
+
+Shrimp Ripper uses MediaPipe's Pose Landmarker (Lite model) to monitor your upper body posture in real-time. It calculates a posture score based on three main metrics:
+
+1. **Leaning Forward**: Measured by the distance between your eyes in the camera image. As you lean closer to the screen, this distance increases.
+2. **Looking Down**: Measured by the angle between your nose tip and the midpoint of your eyes. Looking down excessively for long periods is a common cause of neck strain.
+3. **Neck Craning (Protrusion)**: A sophisticated metric that compares the relative Z-depth (forward/backward) of your eyes against your shoulders. This distinguishes between moving your whole body forward and jutting your neck out (craning).
+
+### Rest Mode
+When the camera cannot detect your eyes (e.g., you stepped away from your desk), the application enters **Rest Mode**:
+- **CPU Savings**: The processing frequency is reduced significantly (0.2 FPS).
+- **Smart Scoring**: It stops recording posture data to avoid skewing your daily statistics.
+
+## Project Structure
+
+```text
+/Shrimp Ripper
+  ├── shrimp_ripper/
+  │   ├── computer_vision/ # CV logic with MediaPipe Pose
+  │   ├── database/        # SQLite storage & statistics
+  │   ├── eyes/            # Health reminder management
+  │   └── gui/             # CustomTkinter interface & frames
+  ├── pose_landmarker.task # ML Model
+  ├── main.py              # Entry point
+  └── ...
+```
+
+## Installation
+
+1. **Install dependencies**:
+   ```bash
+   pip install -r installation/requirements.txt
+   ```
+2. **Model File**: Ensure `pose_landmarker.task` is in the project root.
+3. **Run the application**:
+   ```bash
+   python main.py
+   ```
+
+## Packaging
+
+To package Shrimp Ripper into a standalone executable:
+
+1. **Install PyInstaller**:
+   ```bash
+   pip install pyinstaller
+   ```
+2. **Build using the provided spec file**:
+    ```bash
+    pyinstaller shrimp_ripper/main.spec
+    ```
+3. **Output**: The executable will be generated in the `dist/` folder.
+
+> **Note on MediaPipe**: MediaPipe uses dynamic loading for its C++ bindings. The `main.spec` file uses `collect_all` to ensure these dependencies are correctly included. Without this, you may encounter `ModuleNotFoundError: No module named 'mediapipe.tasks.c'`.
+
+## Key Features
+
+- **Active Feed**: Real-time visualization of pose landmarks and posture score.
+- **Health Reminders**: Periodic alerts to drink water, stretch, or look away from the screen. Fully customizable phrases and intervals.
+- **Dashboard**:
+    - **Summary Statistics**: Total usage hours, average score, and time spent in good vs. bad posture.
+    - **Posture Over Time**: A scrollable bar plot showing your performance across minutes, hours, or days.
+    - **Score Distribution**: A frequency graph showing how much time you spend at various posture levels.
+- **Calibrated Baseline**: Set your ideal posture as the reference point for all measurements.
+
+## Usage
+
+1. **Calibrate**: Sit in your ideal, comfortable posture and click **Calibrate ideal posture** in the Settings.
+2. **Start Tracking**: Click **Start Tracking** in the Active Feed.
+3. **Adjust Sensitivity**: Use the **Threshold** slider to define what counts as "bad" posture for you.
+4. **Manage Reminders**: Go to the **Health Reminders** tab to enable/disable specific prompts or add your own.
+
+## Roadmap
+1. Initial project focused on leaning forward detection. (Completed)
+2. Added feature to determine if looking too far down. (Completed)
+3. Switched to Pose Landmarker for neck craning detection. (Completed)
+4. Implemented detailed statistics and health reminders. (Completed)
+
+## License
+Apache 2.0

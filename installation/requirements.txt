@@ -1,0 +1,5 @@
+opencv-python==4.11.0.86
+customtkinter==5.2.2
+Pillow
+plyer==2.1.0
+mediapipe==0.10.21
