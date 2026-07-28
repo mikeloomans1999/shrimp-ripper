@@ -1,18 +1,21 @@
+import tkinter as tk
 import customtkinter as ctk
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 import numpy as np
-from postucor.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.utils import enable_scroll_propagation
 
-from postucor.gui.utils import enable_scroll_propagation
+plt.rcParams["font.family"] = "sans-serif"
 
 
 class DashboardFrame(ctk.CTkScrollableFrame):
     def __init__(self, master, controller, **kwargs):
         super().__init__(master, fg_color="transparent", **kwargs)
         self.controller = controller
+        self._drag_data = None
 
         title = ctk.CTkLabel(
             self,
@@ -20,70 +23,32 @@ class DashboardFrame(ctk.CTkScrollableFrame):
             font=ctk.CTkFont(family=FONT_FAMILY, size=28, weight="bold"),
             text_color=COLORS["text_body"],
         )
-        title.pack(pady=(0, 20), anchor="w")
+        title.pack(pady=(0, 24), anchor="w")
 
-        # --- Summary Statistics Section ---
-        self.stats_container = ctk.CTkFrame(self, fg_color="transparent")
-        self.stats_container.pack(fill="x", pady=(0, 20))
+        # ── Top row: Score Ring (left) + Today's Activity (right) ──
+        top_row = ctk.CTkFrame(self, fg_color="transparent")
+        top_row.pack(fill="x", pady=(0, 20))
+        top_row.columnconfigure(0, weight=0)
+        top_row.columnconfigure(1, weight=1)
 
-        # 4 Stats Cards
-        self.improvements_card = self.create_stat_card(
-            self.stats_container, "Posture Improvements", "0", 0, 0
+        self.score_ring_container, self.score_value_label, self.score_ring_canvas = (
+            self._build_score_ring(top_row)
         )
-        self.total_hours_card = self.create_stat_card(
-            self.stats_container, "Total Used", "0.0h", 0, 1
-        )
-        self.good_hours_card = self.create_stat_card(
-            self.stats_container, "Good Posture", "0.0h", 1, 0
-        )
-        self.bad_hours_card = self.create_stat_card(
-            self.stats_container, "Bad Posture", "0.0h", 1, 1
-        )
+        self.score_ring_container.grid(row=0, column=0, padx=(0, 20), sticky="nsew")
 
-        # Configure weights for the grid
-        self.stats_container.columnconfigure((0, 1), weight=1)
+        self.activity_frame = self._build_activity_panel(top_row)
+        self.activity_frame.grid(row=0, column=1, sticky="nsew")
 
-        # --- Top Visuals (Doughnut & Sectional) ---
-        top_visuals = ctk.CTkFrame(self, fg_color="transparent")
-        top_visuals.pack(fill="x", pady=(0, 20))
-        top_visuals.columnconfigure((0, 1), weight=1)
+        # ── Score Quality Tiers ──
+        self.tiers_container = self._build_tiers(self)
+        self.tiers_container.pack(fill="x", pady=(0, 20))
 
-        # Doughnut Chart Card
-        doughnut_card = ctk.CTkFrame(
-            top_visuals,
-            fg_color=COLORS["card_bg"],
-            border_width=1,
-            border_color=COLORS["border"],
-            corner_radius=20,
-        )
-        doughnut_card.grid(row=0, column=0, columnspan=2, padx=0, sticky="nsew")
-
-        self.doughnut_fig = Figure(figsize=(3, 3), dpi=100)
-        self.doughnut_ax = self.doughnut_fig.add_subplot(111)
-        self.doughnut_annot = self.doughnut_ax.annotate(
-            "",
-            xy=(0, 0),
-            xytext=(20, 20),
-            textcoords="offset points",
-            bbox=dict(
-                boxstyle="round", fc=COLORS["card_bg"], ec=COLORS["border"], alpha=0.9
-            ),
-            arrowprops=dict(arrowstyle="->"),
-        )
-        self.doughnut_annot.set_visible(False)
-        self.doughnut_canvas = FigureCanvasTkAgg(
-            self.doughnut_fig, master=doughnut_card
-        )
-        self.doughnut_canvas.get_tk_widget().pack(
-            expand=True, fill="both", padx=10, pady=10
-        )
-
-        # --- Time Selection ---
+        # ── Interval Selector ──
         self.interval_var = ctk.StringVar(value="day")
         self.interval_selector = ctk.CTkSegmentedButton(
             self,
             values=["minute", "hour", "day"],
-            command=self.on_interval_change,
+            command=self._on_interval_change,
             variable=self.interval_var,
             fg_color=COLORS["card_bg"],
             selected_color=COLORS["accent"],
@@ -94,18 +59,24 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         )
         self.interval_selector.pack(pady=(10, 10), anchor="w")
 
-        # --- Main Time Graph Card ---
-        self.time_fig = Figure(figsize=(6, 4), dpi=100)
+        # ── Posture Score Over Time ──
+        self.time_fig = Figure(figsize=(7, 3.5), dpi=100)
+        self.time_fig.patch.set_facecolor(COLORS["card_bg"])
         self.time_ax = self.time_fig.add_subplot(111)
+        self.time_ax.set_facecolor(COLORS["card_bg"])
         self.time_annot = self.time_ax.annotate(
             "",
             xy=(0, 0),
-            xytext=(20, 20),
+            xytext=(15, 20),
             textcoords="offset points",
             bbox=dict(
-                boxstyle="round", fc=COLORS["card_bg"], ec=COLORS["border"], alpha=0.9
+                boxstyle="round,pad=0.4",
+                fc="#1A1B3A",
+                ec="none",
+                alpha=0.85,
             ),
-            arrowprops=dict(arrowstyle="->"),
+            color="#FFFFFF",
+            fontsize=9,
         )
         self.time_annot.set_visible(False)
 
@@ -114,217 +85,533 @@ class DashboardFrame(ctk.CTkScrollableFrame):
             fg_color=COLORS["card_bg"],
             border_width=1,
             border_color=COLORS["border"],
-            corner_radius=20,
+            corner_radius=16,
         )
         time_card.pack(fill="x", pady=(0, 20))
 
         self.time_canvas = FigureCanvasTkAgg(self.time_fig, master=time_card)
-        self.time_canvas.get_tk_widget().pack(
-            expand=True, fill="both", padx=10, pady=10
-        )
+        self.time_canvas.get_tk_widget().pack(expand=True, fill="both", padx=8, pady=8)
 
-        # --- Distribution Graph Card ---
-        self.dist_fig = Figure(figsize=(6, 4), dpi=100)
-        self.dist_ax = self.dist_fig.add_subplot(111)
+        # ── Bottom row: Weekly Usage + Stat Cards ──
+        bottom_row = ctk.CTkFrame(self, fg_color="transparent")
+        bottom_row.pack(fill="x", pady=(0, 10))
+        bottom_row.columnconfigure(0, weight=2)
+        bottom_row.columnconfigure(1, weight=1)
 
-        dist_card = ctk.CTkFrame(
-            self,
-            fg_color=COLORS["card_bg"],
-            border_width=1,
-            border_color=COLORS["border"],
-            corner_radius=20,
-        )
-        dist_card.pack(fill="x", pady=(0, 20))
-
-        self.dist_canvas = FigureCanvasTkAgg(self.dist_fig, master=dist_card)
-        self.dist_canvas.get_tk_widget().pack(
-            expand=True, fill="both", padx=10, pady=10
-        )
-
-        # --- Weekly Usage Graph Card ---
-        self.weekly_fig = Figure(figsize=(6, 4), dpi=100)
+        self.weekly_fig = Figure(figsize=(4, 3), dpi=100)
+        self.weekly_fig.patch.set_facecolor(COLORS["card_bg"])
         self.weekly_ax = self.weekly_fig.add_subplot(111)
+        self.weekly_ax.set_facecolor(COLORS["card_bg"])
 
         weekly_card = ctk.CTkFrame(
-            self,
+            bottom_row,
             fg_color=COLORS["card_bg"],
             border_width=1,
             border_color=COLORS["border"],
-            corner_radius=20,
+            corner_radius=16,
         )
-        weekly_card.pack(fill="x", pady=(0, 20))
+        weekly_card.grid(row=0, column=0, padx=(0, 10), sticky="nsew")
+
+        ctk.CTkLabel(
+            weekly_card,
+            text="Daily Usage",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).pack(anchor="w", padx=16, pady=(14, 4))
 
         self.weekly_canvas = FigureCanvasTkAgg(self.weekly_fig, master=weekly_card)
-        self.weekly_canvas.get_tk_widget().pack(
-            expand=True, fill="both", padx=10, pady=10
-        )
+        self.weekly_canvas.get_tk_widget().pack(expand=True, fill="both", padx=8, pady=4)
 
-        # Connect events
-        self.time_canvas.mpl_connect("motion_notify_event", self.on_motion_time)
-        self.time_canvas.mpl_connect("button_press_event", self.on_press)
-        self.time_canvas.mpl_connect("button_release_event", self.on_release)
-        self.time_canvas.mpl_connect("scroll_event", self.on_scroll_time)
-
-        self.weekly_canvas.mpl_connect("motion_notify_event", self.on_motion_weekly)
-        self.weekly_canvas.mpl_connect("button_press_event", self.on_press)
-        self.weekly_canvas.mpl_connect("button_release_event", self.on_release)
-        self.weekly_canvas.mpl_connect("scroll_event", self.on_scroll_weekly)
-
-        self.doughnut_canvas.mpl_connect("motion_notify_event", self.hover_doughnut)
-
-        self._drag_data = None
-
-        # Enable scrolling on the frame
-        enable_scroll_propagation(self, self)
-
-    def create_stat_card(self, master, title, value, row, col):
-        card = ctk.CTkFrame(
-            master,
+        # Stat cards (2x2 grid)
+        stats_card = ctk.CTkFrame(
+            bottom_row,
             fg_color=COLORS["card_bg"],
             border_width=1,
             border_color=COLORS["border"],
-            corner_radius=15,
+            corner_radius=16,
         )
-        card.grid(row=row, column=col, padx=5, pady=5, sticky="ew")
+        stats_card.grid(row=0, column=1, sticky="nsew")
+        stats_card.rowconfigure((0, 1, 2), weight=1)
+        stats_card.columnconfigure((0, 1), weight=1)
+
+        ctk.CTkLabel(
+            stats_card,
+            text="Statistics",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 4))
+
+        self.stat_cards = {}
+        stat_defs = [
+            ("improvements", "Improvements", "0", 1, 0),
+            ("total_hours", "Total Used", "0.0h", 1, 1),
+            ("good_hours", "Good Posture", "0.0h", 2, 0),
+            ("bad_hours", "Bad Posture", "0.0h", 2, 1),
+        ]
+        for key, title, default_val, row, col in stat_defs:
+            card = self._build_stat_card(stats_card, title, default_val, row, col)
+            self.stat_cards[key] = card
+
+        # ── Connect chart events ──
+        self.time_canvas.mpl_connect("motion_notify_event", self._on_motion_time)
+        self.time_canvas.mpl_connect("button_press_event", self._on_press)
+        self.time_canvas.mpl_connect("button_release_event", self._on_release)
+        self.time_canvas.mpl_connect("scroll_event", self._on_scroll_time)
+        self.weekly_canvas.mpl_connect("motion_notify_event", self._on_motion_weekly)
+        self.weekly_canvas.mpl_connect("button_press_event", self._on_press)
+        self.weekly_canvas.mpl_connect("button_release_event", self._on_release)
+        self.weekly_canvas.mpl_connect("scroll_event", self._on_scroll_weekly)
+
+        enable_scroll_propagation(self, self)
+
+    # ═══════════════════════════════════════════════════════════
+    #  Build helpers
+    # ═══════════════════════════════════════════════════════════
+
+    def _build_score_ring(self, parent):
+        container = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        inner = ctk.CTkFrame(container, fg_color="transparent")
+        inner.pack(padx=20, pady=(20, 10))
+
+        ring_size = 180
+        canvas = tk.Canvas(
+            inner,
+            width=ring_size,
+            height=ring_size,
+            highlightthickness=0,
+            bg=COLORS["card_bg"],
+        )
+        canvas.pack()
+
+        center = ring_size // 2
+        radius = 72
+        ring_width = 14
+
+        canvas.create_oval(
+            center - radius,
+            center - radius,
+            center + radius,
+            center + radius,
+            outline=COLORS["accent_light"],
+            width=ring_width,
+        )
+
+        self._score_ring_id = canvas.create_arc(
+            center - radius,
+            center - radius,
+            center + radius,
+            center + radius,
+            start=90,
+            extent=0,
+            outline=COLORS["score_excellent"],
+            width=ring_width,
+            style="arc",
+        )
+
+        score_text_id = canvas.create_text(
+            center,
+            center - 10,
+            text="--",
+            font=("Inter", 36, "bold"),
+            fill=COLORS["text_body"],
+        )
+        label_text_id = canvas.create_text(
+            center,
+            center + 28,
+            text="Average Score",
+            font=("Inter", 11),
+            fill=COLORS["text_secondary"],
+        )
+
+        ctk.CTkLabel(
+            container,
+            text="Current Posture",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).pack(pady=(0, 18))
+
+        return container, (canvas, score_text_id, label_text_id), canvas
+
+    def _build_activity_panel(self, parent):
+        frame = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+
+        header_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        header_frame.pack(fill="x", padx=20, pady=(18, 8))
+        ctk.CTkLabel(
+            header_frame,
+            text="Today's Activity",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).pack(side="left")
+
+        self.status_badge = ctk.CTkLabel(
+            header_frame,
+            text="--",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+            text_color=COLORS["card_bg"],
+            fg_color=COLORS["text_muted"],
+            corner_radius=8,
+            padx=10,
+            pady=2,
+        )
+        self.status_badge.pack(side="right")
+
+        content = ctk.CTkFrame(frame, fg_color="transparent")
+        content.pack(fill="both", padx=20, pady=(0, 16))
+
+        # Good posture row
+        self.good_bar_container = ctk.CTkFrame(
+            content, fg_color="transparent", height=44
+        )
+        self.good_bar_container.pack(fill="x", pady=(0, 4))
+        self.good_bar_container.pack_propagate(False)
+
+        bar_bg_good = ctk.CTkFrame(
+            self.good_bar_container,
+            fg_color=COLORS["score_excellent_bg"],
+            corner_radius=6,
+            height=36,
+        )
+        bar_bg_good.pack(fill="x", pady=(0, 0))
+        bar_bg_good.pack_propagate(False)
+
+        self.good_bar_fill = ctk.CTkFrame(
+            bar_bg_good,
+            fg_color=COLORS["score_excellent"],
+            corner_radius=6,
+            height=36,
+        )
+        self.good_bar_fill.pack(side="left", fill="y")
+
+        ctk.CTkLabel(
+            self.good_bar_container,
+            text="Good Posture",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).place(x=0, y=0)
+        self.good_hours_label = ctk.CTkLabel(
+            self.good_bar_container,
+            text="0.0h",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            text_color=COLORS["text_body"],
+        )
+        self.good_hours_label.place(relx=1.0, y=22, anchor="e")
+
+        # Bad posture row
+        self.bad_bar_container = ctk.CTkFrame(
+            content, fg_color="transparent", height=44
+        )
+        self.bad_bar_container.pack(fill="x", pady=(4, 0))
+        self.bad_bar_container.pack_propagate(False)
+
+        bar_bg_bad = ctk.CTkFrame(
+            self.bad_bar_container,
+            fg_color=COLORS["score_poor_bg"],
+            corner_radius=6,
+            height=36,
+        )
+        bar_bg_bad.pack(fill="x", pady=(0, 0))
+        bar_bg_bad.pack_propagate(False)
+
+        self.bad_bar_fill = ctk.CTkFrame(
+            bar_bg_bad,
+            fg_color=COLORS["score_poor"],
+            corner_radius=6,
+            height=36,
+        )
+        self.bad_bar_fill.pack(side="left", fill="y")
+
+        ctk.CTkLabel(
+            self.bad_bar_container,
+            text="Bad Posture",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).place(x=0, y=0)
+        self.bad_hours_label = ctk.CTkLabel(
+            self.bad_bar_container,
+            text="0.0h",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            text_color=COLORS["text_body"],
+        )
+        self.bad_hours_label.place(relx=1.0, y=22, anchor="e")
+
+        # Trend row
+        trend_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        trend_frame.pack(fill="x", padx=20, pady=(0, 16))
+
+        ctk.CTkLabel(
+            trend_frame,
+            text="Trend:",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            text_color=COLORS["text_secondary"],
+        ).pack(side="left")
+
+        self.trend_icon = ctk.CTkLabel(
+            trend_frame,
+            text="→",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=16),
+            text_color=COLORS["text_secondary"],
+        )
+        self.trend_icon.pack(side="left", padx=(4, 0))
+
+        self.trend_label = ctk.CTkLabel(
+            trend_frame,
+            text="No data yet",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            text_color=COLORS["text_secondary"],
+        )
+        self.trend_label.pack(side="left", padx=(4, 0))
+
+        return frame
+
+    def _build_tiers(self, parent):
+        container = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        inner = ctk.CTkFrame(container, fg_color="transparent")
+        inner.pack(fill="x", padx=20, pady=14)
+
+        ctk.CTkLabel(
+            inner,
+            text="Score Quality Breakdown",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+            text_color=COLORS["text_body"],
+        ).pack(anchor="w", pady=(0, 10))
+
+        tiers_frame = ctk.CTkFrame(inner, fg_color="transparent")
+        tiers_frame.pack(fill="x")
+
+        tier_configs = [
+            ("≥ 90", "Excellent", COLORS["score_excellent"], COLORS["score_excellent_bg"]),
+            ("≥ 80", "Good", COLORS["score_good"], COLORS["score_good_bg"]),
+            ("≥ 70", "Fair", COLORS["score_fair"], COLORS["score_fair_bg"]),
+            ("≥ 60", "Okay", COLORS["score_poor"], COLORS["score_poor_bg"]),
+            ("< 60", "Poor", COLORS["score_poor"], COLORS["score_poor_bg"]),
+        ]
+
+        self.tier_labels = {}
+        for i, (label, sublabel, color, bg_color) in enumerate(tier_configs):
+            tier = ctk.CTkFrame(
+                tiers_frame,
+                fg_color=bg_color,
+                corner_radius=10,
+                border_width=0,
+            )
+            tier.pack(side="left", fill="x", expand=True, padx=(0, 8 if i < 4 else 0))
+
+            pct_label = ctk.CTkLabel(
+                tier,
+                text="--%",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=18, weight="bold"),
+                text_color=color,
+            )
+            pct_label.pack(pady=(10, 0))
+
+            ctk.CTkLabel(
+                tier,
+                text=sublabel,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=10),
+                text_color=COLORS["text_secondary"],
+            ).pack(pady=(0, 2))
+
+            ctk.CTkLabel(
+                tier,
+                text=label,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
+                text_color=color,
+            ).pack(pady=(0, 10))
+
+            self.tier_labels[label] = pct_label
+
+        return container
+
+    def _build_stat_card(self, parent, title, default_val, row, col):
+        card = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["surface"],
+            corner_radius=10,
+            border_width=1,
+            border_color=COLORS["border"],
+        )
+        card.grid(row=row, column=col, padx=8, pady=6, sticky="nsew")
+        card.columnconfigure(0, weight=1)
+
+        val_label = ctk.CTkLabel(
+            card,
+            text=default_val,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=20, weight="bold"),
+            text_color=COLORS["accent"],
+        )
+        val_label.pack(pady=(10, 0))
 
         ctk.CTkLabel(
             card,
             text=title,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
-            text_color=COLORS["text_body"],
-        ).pack(pady=(10, 0))
-
-        val_label = ctk.CTkLabel(
-            card,
-            text=value,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=24, weight="bold"),
-            text_color=COLORS["accent"],
-        )
-        val_label.pack(pady=(0, 10))
+            font=ctk.CTkFont(family=FONT_FAMILY, size=10),
+            text_color=COLORS["text_secondary"],
+        ).pack(pady=(0, 10))
 
         return val_label
 
-    def on_interval_change(self, value):
-        self.refresh_time_graph()
+    # ═══════════════════════════════════════════════════════════
+    #  Public refresh
+    # ═══════════════════════════════════════════════════════════
 
     def refresh_dashboard(self):
-        stats = self.controller.db.get_stats(
-            threshold=self.controller.settings["threshold"]
+        threshold = self.controller.settings["threshold"]
+        stats = self.controller.db.get_stats(threshold=threshold)
+        trend = self.controller.db.get_trend(threshold=threshold)
+
+        self._refresh_score_ring(stats["avg_score"])
+        self._refresh_activity(stats, trend, threshold)
+        self._refresh_tiers(stats["sectional_data"])
+        self._refresh_stat_cards(stats, trend)
+        self._refresh_time_graph()
+        self._refresh_weekly_graph(stats["weekly_usage"])
+
+    # ═══════════════════════════════════════════════════════════
+    #  Score ring
+    # ═══════════════════════════════════════════════════════════
+
+    def _get_score_color(self, score):
+        if score >= 80:
+            return COLORS["score_excellent"]
+        elif score >= 60:
+            return COLORS["score_good"]
+        elif score >= 40:
+            return COLORS["score_fair"]
+        else:
+            return COLORS["score_poor"]
+
+    def _get_score_label(self, score):
+        if score >= 90:
+            return "Excellent"
+        elif score >= 75:
+            return "Great"
+        elif score >= 60:
+            return "Good"
+        elif score >= 40:
+            return "Fair"
+        else:
+            return "Needs Work"
+
+    def _refresh_score_ring(self, avg_score):
+        canvas, score_text_id, label_text_id = self.score_value_label
+        color = self._get_score_color(avg_score)
+        extent = max(0, (avg_score / 100.0) * 360)
+
+        canvas.itemconfig(self._score_ring_id, extent=extent, outline=color)
+        canvas.itemconfig(score_text_id, text=f"{avg_score:.0f}", fill=color)
+
+        badge_color = color
+        self.status_badge.configure(
+            text=self._get_score_label(avg_score),
+            fg_color=badge_color,
         )
 
-        # Update cards
-        self.total_hours_card.configure(text=f"{stats['total_hours']:.1f}h")
-        self.improvements_card.configure(text=f"{stats['improvements']}")
-        self.good_hours_card.configure(text=f"{stats['good_hours']:.1f}h")
-        self.bad_hours_card.configure(text=f"{stats['bad_hours']:.1f}h")
+    # ═══════════════════════════════════════════════════════════
+    #  Activity panel
+    # ═══════════════════════════════════════════════════════════
 
-        self.refresh_doughnut(stats["avg_score"], stats["frequency_data"])
-        self.refresh_time_graph()
-        self.refresh_dist_graph(stats["frequency_data"])
-        self.refresh_weekly_graph(stats["weekly_usage"])
+    def _refresh_activity(self, stats, trend, threshold):
+        total = stats["good_hours"] + stats["bad_hours"]
+        good_pct = (stats["good_hours"] / total * 100) if total > 0 else 0
 
-    def get_score_color(self, score):
-        """Returns a color on a scale from red (0) to blue (100)."""
-        # Linear interpolation between red (#DC2626) and blue (#3B82F6)
-        r1, g1, b1 = 220, 38, 38  # Red
-        r2, g2, b2 = 59, 130, 246  # Blue
+        self.good_hours_label.configure(text=f"{stats['good_hours']:.1f}h")
+        self.bad_hours_label.configure(text=f"{stats['bad_hours']:.1f}h")
 
-        f = max(0, min(100, score)) / 100.0
-        r = int(r1 + (r2 - r1) * f)
-        g = int(g1 + (g2 - g1) * f)
-        b = int(b1 + (b2 - b1) * f)
-        return f"#{r:02x}{g:02x}{b:02x}"
+        bar_max = 280
+        self.good_bar_fill.configure(width=max(8, int(bar_max * good_pct / 100)))
+        self.bad_bar_fill.configure(width=max(8, int(bar_max * (100 - good_pct) / 100)))
 
-    def refresh_doughnut(self, avg_score, frequency_data):
-        self.doughnut_ax.clear()
-        self.doughnut_fig.patch.set_facecolor(COLORS["card_bg"])
-
-        # Re-add annotation as it was cleared by ax.clear()
-        self.doughnut_annot = self.doughnut_ax.annotate(
-            "",
-            xy=(0, 0),
-            xytext=(20, 20),
-            textcoords="offset points",
-            bbox=dict(
-                boxstyle="round", fc=COLORS["card_bg"], ec=COLORS["border"], alpha=0.9
-            ),
-            arrowprops=dict(arrowstyle="->"),
-        )
-        self.doughnut_annot.set_visible(False)
-
-        if not frequency_data:
-            self.doughnut_ax.text(
-                0,
-                0,
-                "No data",
-                ha="center",
-                va="center",
-                fontweight="bold",
-                color=COLORS["text_body"],
+        if trend["direction"] == "up":
+            self.trend_icon.configure(text="↑", text_color=COLORS["trend_up"])
+            change = trend["change_pct"]
+            self.trend_label.configure(
+                text=f"Up {abs(change):.1f} pts",
+                text_color=COLORS["trend_up"],
+            )
+        elif trend["direction"] == "down":
+            self.trend_icon.configure(text="↓", text_color=COLORS["trend_down"])
+            change = trend["change_pct"]
+            self.trend_label.configure(
+                text=f"Down {abs(change):.1f} pts",
+                text_color=COLORS["trend_down"],
             )
         else:
-            # Aggregate frequency data into 20% chunks
-            # chunks: (0-20, 20-40, 40-60, 60-80, 80-100)
-            chunk_hours = [0.0] * 5
-            chunk_ranges = [(0, 20), (20, 40), (40, 60), (60, 80), (80, 100)]
-
-            for bucket, hours in frequency_data:
-                for i, (low, high) in enumerate(chunk_ranges):
-                    if low <= bucket < high or (high == 100 and bucket == 100):
-                        chunk_hours[i] += hours
-                        break
-
-            labels = [f"{low}-{high}%" for low, high in chunk_ranges]
-            colors = [
-                self.get_score_color((low + high) / 2) for low, high in chunk_ranges
-            ]
-
-            # Create doughnut showing distribution
-            self.doughnut_wedges, _ = self.doughnut_ax.pie(
-                chunk_hours,
-                colors=colors,
-                startangle=90,
-                counterclock=False,
-                wedgeprops=dict(width=0.3, edgecolor="white"),
+            self.trend_icon.configure(text="→", text_color=COLORS["text_secondary"])
+            self.trend_label.configure(
+                text="Stable",
+                text_color=COLORS["text_secondary"],
             )
 
-            self.doughnut_data = []
-            total_hours = sum(chunk_hours)
-            for i in range(5):
-                percentage = (
-                    (chunk_hours[i] / total_hours * 100) if total_hours > 0 else 0
-                )
-                self.doughnut_data.append(
-                    {
-                        "range": labels[i],
-                        "hours": chunk_hours[i],
-                        "percentage": percentage,
-                    }
-                )
+    # ═══════════════════════════════════════════════════════════
+    #  Quality tiers
+    # ═══════════════════════════════════════════════════════════
 
-        # Add average score text in the middle
-        avg_color = self.get_score_color(avg_score)
-        self.doughnut_ax.text(
-            0,
-            0,
-            f"{avg_score:.0f}%",
-            horizontalalignment="center",
-            verticalalignment="center",
-            fontsize=24,
-            fontweight="bold",
-            color=avg_color,
-        )
+    def _refresh_tiers(self, sectional_data):
+        for label_key, pct_label in self.tier_labels.items():
+            threshold = int(label_key.replace("≥ ", "").replace("< ", ""))
+            if label_key.startswith("<"):
+                pct = 100 - sectional_data.get(threshold, 0)
+            else:
+                pct = sectional_data.get(threshold, 0)
+            pct_label.configure(text=f"{pct:.0f}%")
 
-        self.doughnut_ax.set_title(
-            "Score Distribution", color=COLORS["text_body"], pad=10, fontweight="bold"
-        )
-        self.doughnut_canvas.draw()
+    # ═══════════════════════════════════════════════════════════
+    #  Stat cards
+    # ═══════════════════════════════════════════════════════════
 
-    def refresh_time_graph(self):
+    def _refresh_stat_cards(self, stats, trend):
+        self.stat_cards["improvements"].configure(text=f"{stats['improvements']}")
+        self.stat_cards["total_hours"].configure(text=f"{stats['total_hours']:.1f}h")
+        self.stat_cards["good_hours"].configure(text=f"{stats['good_hours']:.1f}h")
+        self.stat_cards["bad_hours"].configure(text=f"{stats['bad_hours']:.1f}h")
+
+    # ═══════════════════════════════════════════════════════════
+    #  Time graph
+    # ═══════════════════════════════════════════════════════════
+
+    def _on_interval_change(self, value):
+        self._refresh_time_graph()
+
+    def _refresh_time_graph(self):
         interval = self.interval_var.get()
         scores = self.controller.db.get_scores(interval=interval)
-
         self.time_ax.clear()
+
+        self.time_annot = self.time_ax.annotate(
+            "",
+            xy=(0, 0),
+            xytext=(15, 20),
+            textcoords="offset points",
+            bbox=dict(
+                boxstyle="round,pad=0.4",
+                fc="#1A1B3A",
+                ec="none",
+                alpha=0.85,
+            ),
+            color="#FFFFFF",
+            fontsize=9,
+        )
+        self.time_annot.set_visible(False)
+
         if not scores:
             self.time_ax.text(
                 0.5,
@@ -333,41 +620,57 @@ class DashboardFrame(ctk.CTkScrollableFrame):
                 horizontalalignment="center",
                 verticalalignment="center",
                 transform=self.time_ax.transAxes,
+                color=COLORS["text_secondary"],
+                fontsize=11,
             )
             self.time_canvas.draw()
             return
 
-        # Prepare Data
         scores.reverse()
         times = [mdates.datestr2num(ts) for _, _, ts, _ in scores]
         scores_vals = [score for _, score, _, _ in scores]
 
-        self.time_bar_width = 0.0005
-        if interval == "hour":
+        if interval == "minute":
+            self.time_bar_width = 0.0005
+        elif interval == "hour":
             self.time_bar_width = 0.03
-        elif interval == "day":
+        else:
             self.time_bar_width = 0.7
 
-        self.time_ax.bar(
+        bars = self.time_ax.bar(
             times,
             scores_vals,
             width=self.time_bar_width,
             color=COLORS["accent"],
-            alpha=0.8,
+            alpha=0.85,
+            edgecolor="none",
         )
 
-        # Styling
-        self.time_fig.patch.set_facecolor(COLORS["card_bg"])
-        self.time_ax.set_facecolor(COLORS["card_bg"])
+        for bar, val in zip(bars, scores_vals):
+            bar.set_color(self._get_score_color(val))
+
+        self._style_time_axis(interval, times)
+        self.time_canvas.draw()
+        self.time_xdata = times
+        self.time_ydata = scores_vals
+
+    def _style_time_axis(self, interval, times):
         self.time_ax.set_title(
             "Posture Score Over Time",
-            fontsize=14,
+            fontsize=13,
             fontweight="bold",
-            color=COLORS["button_text"],
+            color=COLORS["text_body"],
+            pad=12,
         )
-        self.time_ax.set_ylabel("Score (%)", color=COLORS["text_body"])
-        self.time_ax.set_ylim(0, 105)
-        self.time_ax.grid(True, axis="y", linestyle="--", alpha=0.3)
+        self.time_ax.set_ylabel("Score (%)", color=COLORS["text_secondary"], fontsize=10)
+        self.time_ax.set_ylim(0, 110)
+        self.time_ax.yaxis.set_ticks(range(0, 101, 20))
+        self.time_ax.grid(True, axis="y", linestyle="--", alpha=0.25, color="#D1D5DB")
+        self.time_ax.spines["top"].set_visible(False)
+        self.time_ax.spines["right"].set_visible(False)
+        self.time_ax.spines["left"].set_color(COLORS["border"])
+        self.time_ax.spines["bottom"].set_color(COLORS["border"])
+        self.time_ax.tick_params(colors=COLORS["text_muted"], labelsize=8)
 
         if interval == "minute":
             self.time_ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
@@ -378,7 +681,6 @@ class DashboardFrame(ctk.CTkScrollableFrame):
             self.time_ax.xaxis.set_major_locator(mdates.DayLocator())
         self.time_fig.autofmt_xdate(rotation=45)
 
-        # Set limit to show recent data
         if interval == "day":
             if len(times) > 7:
                 self.time_ax.set_xlim(times[-7] - 0.5, times[-1] + 0.5)
@@ -396,68 +698,14 @@ class DashboardFrame(ctk.CTkScrollableFrame):
                     times[-1] + self.time_bar_width * 2,
                 )
 
-        self.time_canvas.draw()
-        self.time_xdata = times
-        self.time_ydata = scores_vals
+    # ═══════════════════════════════════════════════════════════
+    #  Weekly graph
+    # ═══════════════════════════════════════════════════════════
 
-    def refresh_dist_graph(self, frequency_data):
-        self.dist_ax.clear()
-        if not frequency_data:
-            self.dist_ax.text(
-                0.5,
-                0.5,
-                "No distribution data.",
-                horizontalalignment="center",
-                verticalalignment="center",
-                transform=self.dist_ax.transAxes,
-            )
-            self.dist_canvas.draw()
-            return
-
-        buckets = [d[0] for d in frequency_data]
-        hours = [d[1] for d in frequency_data]
-
-        # Use color scale from red to blue
-        colors = [self.get_score_color(b) for b in buckets]
-
-        self.dist_ax.bar(
-            buckets,
-            hours,
-            width=4.5,
-            color=colors,
-            edgecolor=COLORS["border"],
-            linewidth=0.5,
-        )
-
-        # Styling
-        self.dist_fig.patch.set_facecolor(COLORS["card_bg"])
-        self.dist_ax.set_facecolor(COLORS["card_bg"])
-        self.dist_ax.set_title(
-            "Score Distribution (Frequency)",
-            fontsize=14,
-            fontweight="bold",
-            color=COLORS["button_text"],
-        )
-        self.dist_ax.set_xlabel("Score (%)", color=COLORS["text_body"])
-        self.dist_ax.set_ylabel("Frequency (Hours)", color=COLORS["text_body"])
-        self.dist_ax.set_xlim(0, 100)
-        self.dist_ax.grid(True, axis="y", linestyle="--", alpha=0.3)
-
-        # Add threshold line
-        threshold = self.controller.settings["threshold"]
-        self.dist_ax.axvline(
-            x=threshold,
-            color=COLORS["danger_text"],
-            linestyle="--",
-            linewidth=2,
-            label=f"Threshold ({threshold}%)",
-        )
-        self.dist_ax.legend(loc="upper right", frameon=False, fontsize="small")
-
-        self.dist_canvas.draw()
-
-    def refresh_weekly_graph(self, weekly_usage):
+    def _refresh_weekly_graph(self, weekly_usage):
         self.weekly_ax.clear()
+        self.weekly_ax.set_facecolor(COLORS["card_bg"])
+
         if not weekly_usage:
             self.weekly_ax.text(
                 0.5,
@@ -466,6 +714,8 @@ class DashboardFrame(ctk.CTkScrollableFrame):
                 horizontalalignment="center",
                 verticalalignment="center",
                 transform=self.weekly_ax.transAxes,
+                color=COLORS["text_secondary"],
+                fontsize=10,
             )
             self.weekly_canvas.draw()
             return
@@ -473,28 +723,40 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         days = [d[0] for d in weekly_usage]
         hours = [d[1] for d in weekly_usage]
         dates = [mdates.datestr2num(d) for d in days]
+        max_hours = max(hours) if hours else 1
 
-        self.weekly_ax.bar(dates, hours, width=0.7, color=COLORS["accent"], alpha=0.8)
+        bar_colors = [
+            self._get_score_color(min(100, max(0, (h / max_hours) * 100)))
+            for h in hours
+        ]
 
-        # Styling
-        self.weekly_fig.patch.set_facecolor(COLORS["card_bg"])
-        self.weekly_ax.set_facecolor(COLORS["card_bg"])
+        self.weekly_ax.bar(
+            dates, hours, width=0.65, color=bar_colors, edgecolor="none", alpha=0.85
+        )
+
         self.weekly_ax.set_title(
             "Daily Usage (Hours)",
-            fontsize=14,
+            fontsize=11,
             fontweight="bold",
-            color=COLORS["button_text"],
+            color=COLORS["text_body"],
+            pad=8,
         )
-        self.weekly_ax.set_ylabel("Hours", color=COLORS["text_body"])
-
-        # Formatting x-axis to show Day and Month
+        self.weekly_ax.set_ylabel("Hours", color=COLORS["text_secondary"], fontsize=9)
+        self.weekly_ax.yaxis.set_ticks(
+            [i for i in range(0, int(max_hours) + 2, max(1, int(max_hours) // 3))]
+        )
+        self.weekly_ax.grid(True, axis="y", linestyle="--", alpha=0.2, color="#D1D5DB")
+        self.weekly_ax.spines["top"].set_visible(False)
+        self.weekly_ax.spines["right"].set_visible(False)
+        self.weekly_ax.spines["left"].set_color(COLORS["border"])
+        self.weekly_ax.spines["bottom"].set_color(COLORS["border"])
+        self.weekly_ax.tick_params(colors=COLORS["text_muted"], labelsize=8)
         self.weekly_ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
         self.weekly_ax.xaxis.set_major_locator(mdates.DayLocator())
         self.weekly_fig.autofmt_xdate(rotation=45)
 
-        self.weekly_ax.grid(True, axis="y", linestyle="--", alpha=0.3)
+        self.weekly_fig.tight_layout(pad=1.5)
 
-        # Set limit to show last 7 days by default, but allow scrolling
         if len(dates) > 7:
             self.weekly_ax.set_xlim(dates[-7] - 0.5, dates[-1] + 0.5)
         elif len(dates) > 0:
@@ -502,7 +764,11 @@ class DashboardFrame(ctk.CTkScrollableFrame):
 
         self.weekly_canvas.draw()
 
-    def on_press(self, event):
+    # ═══════════════════════════════════════════════════════════
+    #  Chart interactions
+    # ═══════════════════════════════════════════════════════════
+
+    def _on_press(self, event):
         if event.inaxes in [self.time_ax, self.weekly_ax]:
             self._drag_data = {
                 "x": event.x,
@@ -510,98 +776,74 @@ class DashboardFrame(ctk.CTkScrollableFrame):
                 "ax": event.inaxes,
             }
 
-    def on_release(self, event):
+    def _on_release(self, event):
         self._drag_data = None
 
-    def on_motion_time(self, event):
+    def _on_motion_time(self, event):
         if self._drag_data and self._drag_data["ax"] == self.time_ax:
-            self.handle_drag(event)
-            # Hide annotation while dragging
+            self._handle_drag(event)
             if self.time_annot.get_visible():
                 self.time_annot.set_visible(False)
                 self.time_canvas.draw_idle()
         else:
-            self.hover_time(event)
+            self._hover_time(event)
 
-    def on_motion_weekly(self, event):
+    def _on_motion_weekly(self, event):
         if self._drag_data and self._drag_data["ax"] == self.weekly_ax:
-            self.handle_drag(event)
+            self._handle_drag(event)
 
-    def handle_drag(self, event):
+    def _handle_drag(self, event):
         if not self._drag_data or event.x is None:
             return
-
         ax = self._drag_data["ax"]
         dx_pixels = event.x - self._drag_data["x"]
-
-        # Display width of the axis
         bbox = ax.get_window_extent()
         width_pixels = bbox.width
         if width_pixels == 0:
             return
-
         orig_xlim = self._drag_data["xlim"]
         dx_data = dx_pixels * (orig_xlim[1] - orig_xlim[0]) / width_pixels
-
         ax.set_xlim(orig_xlim[0] - dx_data, orig_xlim[1] - dx_data)
         ax.figure.canvas.draw_idle()
 
-    def on_scroll_weekly(self, event):
+    def _on_scroll_weekly(self, event):
         if event.inaxes != self.weekly_ax:
             return
         cur_xlim = self.weekly_ax.get_xlim()
         range_x = cur_xlim[1] - cur_xlim[0]
         shift = -range_x * 0.2 if event.button == "up" else range_x * 0.2
-        new_xlim = [cur_xlim[0] + shift, cur_xlim[1] + shift]
-        self.weekly_ax.set_xlim(new_xlim)
+        self.weekly_ax.set_xlim([cur_xlim[0] + shift, cur_xlim[1] + shift])
         self.weekly_canvas.draw_idle()
 
-    def on_scroll_time(self, event):
+    def _on_scroll_time(self, event):
         if event.inaxes != self.time_ax:
             return
         cur_xlim = self.time_ax.get_xlim()
         range_x = cur_xlim[1] - cur_xlim[0]
         shift = -range_x * 0.2 if event.button == "up" else range_x * 0.2
-        new_xlim = [cur_xlim[0] + shift, cur_xlim[1] + shift]
-        self.time_ax.set_xlim(new_xlim)
+        self.time_ax.set_xlim([cur_xlim[0] + shift, cur_xlim[1] + shift])
         self.time_canvas.draw_idle()
 
-    def hover_time(self, event):
+    def _hover_time(self, event):
         if event.inaxes == self.time_ax:
             if hasattr(self, "time_xdata") and len(self.time_xdata) > 0:
                 idx = np.argmin(np.abs(np.array(self.time_xdata) - event.xdata))
-                if np.abs(self.time_xdata[idx] - event.xdata) < self.time_bar_width:
+                if np.abs(self.time_xdata[idx] - event.xdata) < (
+                    self.time_bar_width * 2
+                ):
                     x, y = self.time_xdata[idx], self.time_ydata[idx]
                     self.time_annot.xy = (x, y)
                     interval = self.interval_var.get()
                     if interval == "minute":
-                        time_str = mdates.num2date(x).strftime("%H:%M:%S")
+                        time_str = mdates.num2date(x).strftime("%H:%M")
                     elif interval == "hour":
                         time_str = mdates.num2date(x).strftime("%m-%d %H:%M")
                     else:
-                        time_str = mdates.num2date(x).strftime("%Y-%m-%d")
-                    self.time_annot.set_text(f"Score: {y:.1f}\n{time_str}")
+                        time_str = mdates.num2date(x).strftime("%b %d")
+                    self.time_annot.set_text(f"Score: {y:.0f}%\n{time_str}")
                     self.time_annot.set_visible(True)
                     self.time_canvas.draw_idle()
                     return
         if self.time_annot.get_visible():
             self.time_annot.set_visible(False)
             self.time_canvas.draw_idle()
-
-    def hover_doughnut(self, event):
-        if event.inaxes == self.doughnut_ax:
-            if hasattr(self, "doughnut_wedges"):
-                for i, wedge in enumerate(self.doughnut_wedges):
-                    cont, _ = wedge.contains(event)
-                    if cont:
-                        data = self.doughnut_data[i]
-                        self.doughnut_annot.xy = (event.xdata, event.ydata)
-                        self.doughnut_annot.set_text(
-                            f"{data['range']}\n{data['hours']:.1f}h ({data['percentage']:.1f}%)"
-                        )
-                        self.doughnut_annot.set_visible(True)
-                        self.doughnut_canvas.draw_idle()
-                        return
-        if hasattr(self, "doughnut_annot") and self.doughnut_annot.get_visible():
-            self.doughnut_annot.set_visible(False)
-            self.doughnut_canvas.draw_idle()

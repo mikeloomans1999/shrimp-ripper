@@ -1,7 +1,7 @@
 import customtkinter as ctk
-from postucor.gui.constants import COLORS, FONT_FAMILY
-from postucor.gui.utils import enable_scroll_propagation
-from postucor.computer_vision.cv_logic import list_available_cameras
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.utils import enable_scroll_propagation
+from shrimp_ripper.computer_vision.cv_logic import list_available_cameras
 
 
 class SettingsFrame(ctk.CTkScrollableFrame):
@@ -18,14 +18,20 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         title.pack(pady=(0, 20), anchor="w")
 
         # Notification Section Card
-        notif_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        notif_card.pack(fill="x", pady=10)
+        notif_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        notif_card.pack(fill="x", pady=8)
 
         self.create_settings_title(notif_card, "Notifications", 1)
 
         sound_container, self.sound_button = self.create_setting_item_button(
             notif_card,
-            "Enable Sound Alerts",
+            "Enable Desktop Alerts",
             command=self.controller.update_settings,
             base_var=self.controller.sound_var,
         )
@@ -40,8 +46,14 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         bright_container.grid(row=3, column=0, sticky="ew", padx=20, pady=(5, 20))
 
         # Calibration Section
-        calib_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        calib_card.pack(fill="x", pady=10)
+        calib_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        calib_card.pack(fill="x", pady=8)
 
         self.create_settings_title(calib_card, "Calibration", 1)
 
@@ -58,8 +70,14 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         self.calibrate_button.grid(row=2, column=0, padx=20, pady=(10, 20), sticky="ew")
 
         # Threshold Section
-        thresh_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        thresh_card.pack(fill="x", pady=10)
+        thresh_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        thresh_card.pack(fill="x", pady=8)
 
         self.create_settings_title(thresh_card, "Posture Sensitivity", 1)
 
@@ -110,8 +128,14 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         ).pack(side="left")
 
         # Alert Timing Section
-        timing_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        timing_card.pack(fill="x", pady=10)
+        timing_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        timing_card.pack(fill="x", pady=8)
 
         self.create_settings_title(timing_card, "Alert Timing", 1)
 
@@ -139,14 +163,14 @@ class SettingsFrame(ctk.CTkScrollableFrame):
             grace_info_frame,
             text="Grace period: ",
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         ).pack(side="left")
 
         self.grace_entry = ctk.CTkEntry(
             grace_info_frame,
             width=60,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         )
         self.grace_entry.insert(0, str(int(self.controller.settings["grace_period"])))
         self.grace_entry.pack(side="left", padx=5)
@@ -156,12 +180,18 @@ class SettingsFrame(ctk.CTkScrollableFrame):
             grace_info_frame,
             text="seconds",
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         ).pack(side="left")
 
         # Camera Section
-        camera_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        camera_card.pack(fill="x", pady=10)
+        camera_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        camera_card.pack(fill="x", pady=8)
 
         self.create_settings_title(camera_card, "Camera Settings", 1)
 
@@ -180,7 +210,7 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         self.camera_var = ctk.StringVar(value=current_cam)
 
         camera_container = ctk.CTkFrame(
-            camera_card, fg_color="#F5F3FF", corner_radius=12
+            camera_card, fg_color=COLORS["surface_accent"], corner_radius=10
         )
         camera_container.grid(row=2, column=0, sticky="ew", padx=20, pady=(5, 20))
 
@@ -240,7 +270,9 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         label.grid(row=row, column=0, padx=20, pady=(20, 10), sticky="w")
 
     def create_setting_item_button(self, master, text, command=None, base_var=False):
-        container = ctk.CTkFrame(master, fg_color="#F5F3FF", corner_radius=12)
+        container = ctk.CTkFrame(
+            master, fg_color=COLORS["surface_accent"], corner_radius=10
+        )
 
         label = ctk.CTkLabel(
             container,

@@ -12,26 +12,36 @@ import pystray
 from pystray import MenuItem as item
 
 import customtkinter as ctk
-from plyer import notification
+import tkinter as tk
 
 from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
 from shrimp_ripper.database.db_logic import Database
 from shrimp_ripper.eyes.reminders import ReminderManager
 from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.camera_lifecycle import calibrate_and_manage_camera
 from shrimp_ripper.gui.frames.about_frame import AboutFrame
 from shrimp_ripper.gui.frames.dashboard_frame import DashboardFrame
 from shrimp_ripper.gui.frames.feed_frame import FeedFrame
 from shrimp_ripper.gui.frames.settings_frame import SettingsFrame
 from shrimp_ripper.gui.frames.reminders_frame import RemindersFrame
 from shrimp_ripper.gui.sidebar import Sidebar
+from shrimp_ripper.gui.tray_support import supports_legacy_system_tray
+from shrimp_ripper.notifications import send_notification
+from shrimp_ripper.utils import get_resource_path
 
 
 class ShrimpRipperApp(ctk.CTk):
     def __init__(self):
-        super().__init__()
+        super().__init__(className="ShrimpRipper")
         self.title("Shrimp Ripper")
         self.geometry("1100x700")
+        self.minsize(900, 620)
         ctk.set_appearance_mode("light")
+
+        self._icon_photo = tk.PhotoImage(
+            file=get_resource_path("shrimp_ripper/gui/icon.png")
+        )
+        self.iconphoto(True, self._icon_photo)
 
         self.font_family = FONT_FAMILY
         self.configure(fg_color=COLORS["bg"])
@@ -149,16 +159,7 @@ class ShrimpRipperApp(ctk.CTk):
         self.settings["enable_sound"] = self.sound_var.get()
 
         if self.settings["enable_sound"] and not was_sound_enabled:
-            # Play alert sound once when activated
-            try:
-                notification.notify(
-                    title="Shrimp Ripper",
-                    message="Sound alerts enabled",
-                    app_name="Shrimp Ripper",
-                    timeout=5,
-                )
-            except Exception:
-                pass
+            send_notification("Shrimp Ripper", "Desktop alerts enabled", timeout=5)
 
         self.settings["use_brightness"] = self.bright_var.get()
         self.settings["show_video"] = self.video_var.get()
@@ -169,35 +170,50 @@ class ShrimpRipperApp(ctk.CTk):
             if self.rolling_buffer.maxlen != new_maxlen:
                 self.rolling_buffer = deque(self.rolling_buffer, maxlen=new_maxlen)
 
-    def calibrate_baseline(self):
+    def calibrate_baseline(self, keep_camera_open: bool = False):
+        """Calibrate posture and release the camera unless tracking will start."""
         if not self.analyzer:
             self.analyzer = PostureAnalyzer(camera_index=self.settings["camera_index"])
-
-        # Disable button during calibration
-        self.settings_frame.calibrate_button.configure(
-            state="disabled", text="Calibrating..."
-        )
-        self.update()
-
-        result = self.analyzer.calibrate()
-
-        if result:
-            # Update settings and UI
+        if self.analyzer:
+            # Disable button during calibration
             self.settings_frame.calibrate_button.configure(
-                state="normal",
-                text="Calibrate ideal posture",
-                fg_color=COLORS["success"],
+                state="disabled", text="Calibrating..."
             )
-            self.after(
-                2000,
-                lambda: self.settings_frame.calibrate_button.configure(
-                    fg_color=COLORS["accent"]
-                ),
+            self.update()
+
+            result, self.analyzer = calibrate_and_manage_camera(
+                self.analyzer, keep_camera_open
             )
+
+            if result:
+                # Update settings and UI
+                self.settings_frame.calibrate_button.configure(
+                    state="normal",
+                    text="Calibrate ideal posture",
+                    fg_color=COLORS["success"],
+                )
+                self.after(
+                    2000,
+                    lambda: self.settings_frame.calibrate_button.configure(
+                        fg_color=COLORS["accent"]
+                    ),
+                )
+            else:
+                self.settings_frame.calibrate_button.configure(
+                    state="normal",
+                    text="Calibration failed - Try Again",
+                    fg_color=COLORS["danger"],
+                )
+                self.after(
+                    2000,
+                    lambda: self.settings_frame.calibrate_button.configure(
+                        fg_color=COLORS["accent"]
+                    ),
+                )
         else:
             self.settings_frame.calibrate_button.configure(
                 state="normal",
-                text="Calibration failed - Try Again",
+                text="Camera Not Available",
                 fg_color=COLORS["danger"],
             )
             self.after(
@@ -210,17 +226,24 @@ class ShrimpRipperApp(ctk.CTk):
     def toggle_tracking(self):
         if not self.is_tracking:
             # Auto-calibrate when starting
-            self.calibrate_baseline()
+            self.calibrate_baseline(keep_camera_open=True)
 
-            self.analyzer.set_fps(self.settings["fps"])
-            self.is_tracking = True
-            self.score_buffer = []
-            self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
-            self.rolling_buffer.append(100.0)  # Initial score
-            self.last_db_save_time = time.time()
-            self.feed_frame.update_tracking_button(True)
-            self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
-            self.update_video()
+            if self.analyzer:
+                self.analyzer.set_fps(self.settings["fps"])
+                self.is_tracking = True
+                self.score_buffer = []
+                self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
+                self.rolling_buffer.append(100.0)  # Initial score
+                self.last_db_save_time = time.time()
+                self.feed_frame.update_tracking_button(True)
+                self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
+                self.update_video()
+            else:
+                self.feed_frame.update_status(
+                    "Failed to start tracking: Camera not available",
+                    COLORS["danger_text"],
+                )
+                self.feed_frame.update_tracking_button(False)
         else:
             self.is_tracking = False
             # Save remaining buffer
@@ -236,11 +259,11 @@ class ShrimpRipperApp(ctk.CTk):
             self.feed_frame.update_status("Tracking Stopped")
             self.feed_frame.update_video_feed(
                 status_text="Camera feed not active",
-                text_color=COLORS["sidebar_active"],
+                text_color=COLORS["text_secondary"],
             )
 
     def update_video(self):
-        if not self.is_tracking:
+        if not self.is_tracking or not self.analyzer:
             return
 
         result = self.analyzer.get_frame_data()
@@ -291,7 +314,7 @@ class ShrimpRipperApp(ctk.CTk):
             else:
                 # Prioritize messaging: face-touch > bad posture > normal
                 status_text = "Tracking Active (Video Hidden)"
-                text_color = COLORS["sidebar_active"]
+                text_color = COLORS["accent"]
                 if data.get("face_touching"):
                     status_text = "⚠️ FACE TOUCH DETECTED ⚠️"
                     text_color = COLORS["danger_text"]
@@ -315,15 +338,11 @@ class ShrimpRipperApp(ctk.CTk):
         self.db.save_warning()
 
         if self.sound_var.get():
-            try:
-                notification.notify(
-                    title="Shrimp Ripper Alert",
-                    message="Your posture is slipping! Sit up straight.",
-                    app_name="Shrimp Ripper",
-                    timeout=20,
-                )
-            except Exception:
-                pass
+            send_notification(
+                "Posture Alert",
+                "Your posture is slipping! Sit up straight.",
+                timeout=20,
+            )
 
         if self.bright_var.get():
             # Visual alert: flash the window background
@@ -343,15 +362,11 @@ class ShrimpRipperApp(ctk.CTk):
         hand_txt = f" ({which_hand} hand)" if which_hand else ""
 
         if self.sound_var.get():
-            try:
-                notification.notify(
-                    title="Shrimp Ripper Face Touch Alert",
-                    message=f"Try to avoid touching your face{hand_txt}.",
-                    app_name="Shrimp Ripper",
-                    timeout=15,
-                )
-            except Exception:
-                pass
+            send_notification(
+                "Face Touch Alert",
+                f"Try to avoid touching your face{hand_txt}.",
+                timeout=15,
+            )
 
         if self.bright_var.get():
             # Brief flash in warning color
@@ -376,15 +391,7 @@ class ShrimpRipperApp(ctk.CTk):
 
     def trigger_reminder(self):
         message = self.reminder_manager.get_random_reminder()
-        try:
-            notification.notify(
-                title="Shrimp Ripper Reminder",
-                message=message,
-                app_name="Shrimp Ripper",
-                timeout=15,
-            )
-        except Exception:
-            pass
+        send_notification("Shrimp Ripper Reminder", message, timeout=15)
 
     def on_closing(self):
         if self.analyzer:
@@ -396,6 +403,9 @@ class ShrimpRipperApp(ctk.CTk):
 
     def setup_tray(self):
         """Initializes the system tray icon with a context menu."""
+        if not supports_legacy_system_tray():
+            return
+
         self.tray_menu = pystray.Menu(
             item("Shrimp Ripper Overview", self.show_overview_from_tray),
             pystray.Menu.SEPARATOR,
@@ -411,17 +421,6 @@ class ShrimpRipperApp(ctk.CTk):
         self.tray_icon = pystray.Icon(
             "shrimp_ripper", image, title="Shrimp Ripper", menu=self.tray_menu
         )
-
-        # Create initial icon with score 100
-        image = self.create_tray_icon_image(100)
-        # Use a more standard name and title for better compatibility
-        self.tray_icon = pystray.Icon(
-            "postucor", image, title="Postucor", menu=self.tray_menu
-        )
-
-        # Set left-click action to Open App as a fallback. On some systems,
-        # clicking a tray icon only works if an action is explicitly defined.
-        self.tray_icon.action = self.show_app_from_tray
 
         # Run tray icon in a separate thread
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
@@ -463,15 +462,7 @@ class ShrimpRipperApp(ctk.CTk):
             "- Maintain high score to avoid alerts.\n"
             "- Click Open App to see your dashboard."
         )
-        try:
-            notification.notify(
-                title="Shrimp Ripper Overview",
-                message=msg,
-                app_name="Shrimp Ripper",
-                timeout=8,
-            )
-        except Exception:
-            pass
+        send_notification("Shrimp Ripper Overview", msg, timeout=8)
 
     def create_tray_icon_image(self, score):
         """Generates a dynamic icon image with the current score and a circle diagram."""
@@ -516,12 +507,12 @@ class ShrimpRipperApp(ctk.CTk):
 
         # Draw score text
         text = str(int(score))
-        if hasattr(dc, "textbbox"):
-            bbox = dc.textbbox((0, 0), text, font=font)
-            w = bbox[2] - bbox[0]
-            h = bbox[3] - bbox[1]
-        else:
-            w, h = dc.textsize(text, font=font)
+        # Use textbbox for accurate text measurement, falling back to older method if necessary
+        # The LSP error "Cannot access attribute "textsize" for class "ImageDraw"" suggests
+        # textsize is deprecated or removed. Rely on textbbox.
+        bbox = dc.textbbox((0, 0), text, font=font)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
 
         dc.text(((width - w) / 2, (height - h) / 2 - 2), text, font=font, fill=color)
 

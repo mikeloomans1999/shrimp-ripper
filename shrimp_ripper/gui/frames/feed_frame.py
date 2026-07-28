@@ -1,7 +1,7 @@
 import customtkinter as ctk
 import cv2
 from PIL import Image
-from postucor.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
 
 
 class FeedFrame(ctk.CTkFrame):
@@ -9,9 +9,8 @@ class FeedFrame(ctk.CTkFrame):
         super().__init__(master, fg_color="transparent", **kwargs)
         self.controller = controller
 
-        # Header
         header_frame = ctk.CTkFrame(self, fg_color="transparent")
-        header_frame.pack(fill="x", pady=(0, 20))
+        header_frame.pack(fill="x", pady=(0, 15))
 
         title = ctk.CTkLabel(
             header_frame,
@@ -21,21 +20,28 @@ class FeedFrame(ctk.CTkFrame):
         )
         title.pack(side="left")
 
-        self.score_indicator = ctk.CTkLabel(
+        score_container = ctk.CTkFrame(
             header_frame,
-            text=f"Score: {self.controller.current_score:.0f}",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=20, weight="bold"),
-            fg_color="#E5E7EB",
-            corner_radius=20,
-            padx=20,
-            pady=10,
-            text_color=COLORS["text_body"],
+            fg_color=COLORS["card_bg"],
+            corner_radius=25,
+            border_width=1,
+            border_color=COLORS["border"],
+            width=130,
+            height=45,
         )
-        self.score_indicator.pack(side="right")
+        score_container.pack(side="right")
+        score_container.pack_propagate(False)
 
-        # Controls Area
+        self.score_label = ctk.CTkLabel(
+            score_container,
+            text=f"{self.controller.current_score:.0f}%",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=18, weight="bold"),
+            text_color=COLORS["success_text"],
+        )
+        self.score_label.pack(expand=True)
+
         controls_frame = ctk.CTkFrame(self, fg_color="transparent")
-        controls_frame.pack(fill="x", pady=(0, 20))
+        controls_frame.pack(fill="x", pady=(0, 15))
 
         self.track_button = ctk.CTkButton(
             controls_frame,
@@ -43,10 +49,11 @@ class FeedFrame(ctk.CTkFrame):
             command=self.controller.toggle_tracking,
             fg_color=COLORS["accent"],
             hover_color=COLORS["accent_hover"],
-            font=ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold"),
-            height=50,
-            corner_radius=15,
-            width=200,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
+            height=48,
+            corner_radius=12,
+            width=180,
+            border_spacing=2,
         )
         self.track_button.pack(side="left", padx=(0, 20))
 
@@ -59,42 +66,46 @@ class FeedFrame(ctk.CTkFrame):
             fg_color=COLORS["accent"],
             hover_color=COLORS["accent_hover"],
             text_color=COLORS["text_body"],
-            border_color=COLORS["accent"],
+            border_color=COLORS["border"],
             corner_radius=6,
         )
         self.video_checkbox.pack(side="left", padx=10)
 
         self.status_text = ctk.CTkLabel(
             controls_frame,
-            text="Status: Ready",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="normal"),
-            text_color=COLORS["text_body"],
+            text="Ready",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=13),
+            text_color=COLORS["text_secondary"],
         )
-        self.status_text.pack(side="left", padx=10)
+        self.status_text.pack(side="left", padx=15)
 
-        # Video Container
         self.video_container = ctk.CTkFrame(
             self,
-            fg_color="black",
-            corner_radius=20,
-            border_width=2,
-            border_color=COLORS["sidebar_active"],
+            fg_color="#111827",
+            corner_radius=16,
+            border_width=1,
+            border_color="#1F2937",
         )
         self.video_container.pack(expand=True, fill="both")
 
         self.video_label = ctk.CTkLabel(
             self.video_container,
-            text="Camera Feed Not Active",
+            text="Camera feed not active",
             font=ctk.CTkFont(family=FONT_FAMILY, size=16),
-            text_color=COLORS["sidebar_active"],
+            text_color="#6B7280",
             fg_color="transparent",
         )
         self.video_label.pack(expand=True, fill="both")
 
     def update_score(self, score, threshold):
-        self.score_indicator.configure(text=f"Score: {score:.0f}")
-        score_color = COLORS["success"] if score >= threshold else COLORS["danger"]
-        self.score_indicator.configure(fg_color=score_color)
+        self.score_label.configure(text=f"{score:.0f}%")
+        if score >= threshold:
+            color = COLORS["success_text"]
+        elif score >= threshold * 0.8:
+            color = COLORS["warning_text"]
+        else:
+            color = COLORS["danger_text"]
+        self.score_label.configure(text_color=color)
 
     def update_video_feed(self, frame=None, status_text=None, text_color=None):
         if frame is not None:
@@ -110,16 +121,16 @@ class FeedFrame(ctk.CTkFrame):
 
     def update_status(self, text, color=None):
         if color is None:
-            color = COLORS["text_body"]
+            color = COLORS["text_secondary"]
         self.status_text.configure(text=text, text_color=color)
 
     def update_tracking_button(self, is_tracking):
         if is_tracking:
             self.track_button.configure(
                 text="Stop Tracking",
-                fg_color=COLORS["danger"],
-                hover_color="#FDA4AF",
-                text_color="#7F1D1D",
+                fg_color=COLORS["danger_text"],
+                hover_color="#B91C1C",
+                text_color="#FFFFFF",
             )
         else:
             self.track_button.configure(

@@ -19,24 +19,27 @@ class AboutFrame(ctk.CTkFrame):
             fg_color=COLORS["card_bg"],
             border_width=1,
             border_color=COLORS["border"],
-            corner_radius=20,
+            corner_radius=16,
         )
         card.pack(expand=True, fill="both", pady=(0, 20))
 
-        content = """
-            Programmers have this weird tendency to transform into troglodytes the moment a hard problem is presented. 
-            You will crane your neck forward press your pimply face to the screen and stare at your code or some results hoping to gain some deeper insight. 
-            The only thing you gain is a messed up neck and a quasimodo like appearance. 
-            This program will recognise you messing up your neck and give you a warning and a way to track your progress. 
-            
-            Created using Google mediapipe pose model and glued together by Mike Loomans. 
-            """
+        content = (
+            "Programmers have a tendency to hunch forward when tackling difficult problems -- "
+            "craning their neck toward the screen and holding poor posture for extended periods. "
+            "Over time, this leads to neck strain, back pain, and lasting discomfort.\n\n"
+            "Shrimp Ripper uses your webcam and MediaPipe pose detection to monitor your posture in "
+            "real time. When your posture slips below a configurable threshold, you receive a "
+            "gentle reminder to sit up straight. The built-in dashboard tracks your progress over "
+            "time so you can see the improvement.\n\n"
+            "Built with Python, CustomTkinter, OpenCV, and Google MediaPipe.\n"
+            "Created by Mike Loomans."
+        )
 
         self.about_textbox = ctk.CTkTextbox(
             card,
             fg_color="transparent",
             text_color=COLORS["text_body"],
-            font=ctk.CTkFont(family=FONT_FAMILY, size=13),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14),
             wrap="word",
             scrollbar_button_color=COLORS["accent"],
             scrollbar_button_hover_color=COLORS["accent_hover"],

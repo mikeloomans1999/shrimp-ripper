@@ -1,8 +1,21 @@
 # Shrimp Ripper
 
-Programmers have this weird tendency to transform into shrimp the moment a hard problem is presented.
-You will crane your neck forward, press your face to the screen, and stare at your code hoping to gain some deeper insight.
-The only thing you gain is a messed-up neck and a quasimodo-like appearance.
+```text
+⠀⠀⠀⠀⠘⠒⠖⠲⠒⠖⠲⠒⠖⠲⠒⠖⠲⢤⣀⠀
+⠀⠀⠀⣀⣴⠦⠠⣤⠤⠤⠤⠤⠤⠤⠤⠤⠤⣤⠈⣆
+⠀⣰⡾⠋⠀⠀⠀⣻⠀⠀⠀⠀⣖⣳⠀⠀⠀⣽⠀⣸
+⣰⠏⠖⣀⠀⠀⠀⣯⠀⠀⠀⠀⠀⠀⠀⠀⣰⢃⡴⠃
+⡇⠀⠀⠈⣳⣄⢀⡽⢤⡤⢤⡤⣤⠤⠔⠚⠉⠁⠀⠀
+⢭⣀⣀⡀⢠⠎⠛⠀⠀⠀⡎⠱⡌⢢⠀⠀⠀⠀⠀⠀
+⣽⠀⠀⠀⣇⠀⠀⠀⠀⠀⠇⠀⠇⠸⠀⠀⠀⠀⠀⠀
+⢻⣦⡠⠐⣇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠈⠳⣎⠙⠢⣄⠀⠀⢀⣤⠴⡶⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠈⠓⠶⠤⣉⣹⣁⣀⣋⣧⠀⠀⠀⠀⠀⠀⠀
+```
+
+Programmers have this weird tendency to transform into troglodytes the moment a hard problem is presented.
+You will crane your neck forward, press your face to the screen, and stare at your code hoping to gain some deeper insight. 
+The only thing you gain is a messed-up neck and a Quasimodo-like appearance. 
 This program recognizes when you are compromising your posture, gives you an alert, and provides a way to track your progress over time.
 
 ## Overview behind the methods
@@ -53,10 +66,31 @@ To package Shrimp Ripper into a standalone executable:
    pip install pyinstaller
    ```
 2. **Build using the provided spec file**:
-    ```bash
-    pyinstaller shrimp_ripper/main.spec
-    ```
+   ```bash
+   pyinstaller --clean --noconfirm main.spec
+   ```
+
+   Launch the resulting binary at `dist/Shrimp Ripper/Shrimp Ripper`. Do not use
+   `dist/main`; that artifact is produced when PyInstaller bypasses the spec
+   file and therefore misses Shrimp Ripper's bundled models, icon, and metadata.
 3. **Output**: The executable will be generated in the `dist/` folder.
+
+### Linux application icon
+
+Linux desktops need a launcher entry to associate a packaged Tk window with its
+name and icon. After building, install the per-user launcher and then start the
+app from your application menu:
+
+```bash
+./installation/install-linux.sh
+```
+
+To register a binary in another location, pass its path to the script. Keep the
+binary at that location afterward because the launcher points to it.
+
+PyInstaller cannot embed an icon in a Linux ELF executable. The spec therefore
+uses its `icon` option only on Windows and macOS; Linux gets the same icon from
+the desktop launcher installed above.
 
 > **Note on MediaPipe**: MediaPipe uses dynamic loading for its C++ bindings. The `main.spec` file uses `collect_all` to ensure these dependencies are correctly included. Without this, you may encounter `ModuleNotFoundError: No module named 'mediapipe.tasks.c'`.
 

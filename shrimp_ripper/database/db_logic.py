@@ -3,12 +3,37 @@ Module for interacting with the SQLite database.
 
 """
 
+import os
 import sqlite3
+import sys
+from pathlib import Path
+from typing import Optional, Union
+
+
+def get_default_database_path() -> Path:
+    """Return a writable, per-user location for Shrimp Ripper runtime data."""
+    if sys.platform == "win32":
+        data_root = Path(
+            os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+        )
+        app_dir = data_root / "ShrimpRipper"
+    elif sys.platform == "darwin":
+        app_dir = Path.home() / "Library" / "Application Support" / "ShrimpRipper"
+    else:
+        data_root = Path(
+            os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+        )
+        app_dir = data_root / "shrimp_ripper"
+
+    app_dir.mkdir(parents=True, exist_ok=True)
+    return app_dir / "shrimp_ripper.db"
 
 
 class Database:
-    def __init__(self, db_path="shrimp_ripper.db"):
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+    def __init__(self, db_path: Optional[Union[str, Path]] = None):
+        resolved_path = Path(db_path) if db_path is not None else get_default_database_path()
+        self.db_path = resolved_path
+        self.conn = sqlite3.connect(resolved_path, check_same_thread=False)
         self.create_tables()
 
     def create_tables(self):
@@ -129,8 +154,8 @@ class Database:
         # Total duration
         cursor.execute("SELECT SUM(duration), AVG(score) FROM posture_scores")
         row = cursor.fetchone()
-        total_min = row[0] if row else 0
-        avg_score = row[1] if row else 100.0
+        total_min = row[0] if row and row[0] is not None else 0
+        avg_score = row[1] if row and row[1] is not None else 100.0
 
         # Good posture duration
         cursor.execute(
@@ -238,6 +263,42 @@ class Database:
 
             # 4. Cleanup temp table
             self.conn.execute("DROP TABLE hourly_averages")
+
+    def get_trend(self, threshold=60.0):
+        """
+        Compares recent posture (last 10 min) vs the preceding 30 min
+        to determine direction of change for trend indicators.
+        Returns: 'up', 'down', or 'stable' and the percentage change.
+        """
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT AVG(score) FROM (
+                SELECT score FROM posture_scores
+                ORDER BY timestamp DESC
+                LIMIT 10
+            )
+        """
+        )
+        recent_avg = cursor.fetchone()[0]
+
+        cursor.execute(
+            """
+            SELECT AVG(score) FROM (
+                SELECT score FROM posture_scores
+                ORDER BY timestamp DESC
+                LIMIT 40 OFFSET 10
+            )
+        """
+        )
+        prior_avg = cursor.fetchone()[0]
+
+        if recent_avg is None or prior_avg is None:
+            return {"direction": "stable", "change_pct": 0.0}
+
+        change = recent_avg - prior_avg
+        direction = "up" if change > 1 else ("down" if change < -1 else "stable")
+        return {"direction": direction, "change_pct": round(change, 1)}
 
     def close(self):
         self.conn.close()

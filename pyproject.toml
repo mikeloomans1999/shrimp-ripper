@@ -37,8 +37,3 @@ markers = [
     "main: Tests like these require downloading of a lot of data and computational resources. ')",
     "serial",
 ]
-
-
-[tool.poetry-pyinstaller-plugin.targets]
-my-api = { source = "postucor/main.py", type = "onefile", bundle = true }
-

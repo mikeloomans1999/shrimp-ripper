@@ -1,7 +1,7 @@
 import customtkinter as ctk
 import time
-from postucor.gui.constants import COLORS, FONT_FAMILY
-from postucor.gui.utils import enable_scroll_propagation
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.utils import enable_scroll_propagation
 
 
 class RemindersFrame(ctk.CTkScrollableFrame):
@@ -9,7 +9,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         super().__init__(master, fg_color="transparent", **kwargs)
         self.controller = controller
 
-        # Header with Title and Countdown
         header_frame = ctk.CTkFrame(self, fg_color="transparent")
         header_frame.pack(fill="x", pady=(0, 20))
 
@@ -24,24 +23,28 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         self.countdown_label = ctk.CTkLabel(
             header_frame,
             text="Next in: --:--",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=20, weight="bold"),
-            fg_color=COLORS["sidebar_active"],
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            fg_color=COLORS["accent"],
             corner_radius=20,
             padx=20,
-            pady=10,
+            pady=8,
             text_color=COLORS["button_text"],
         )
         self.countdown_label.pack(side="right")
 
-        # Reminders Control Card
-        control_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        control_card.pack(fill="x", pady=10)
+        control_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        control_card.pack(fill="x", pady=8)
 
         self.create_section_title(control_card, "General Settings", 1)
 
-        # Master Toggle
         master_container = ctk.CTkFrame(
-            control_card, fg_color="#F5F3FF", corner_radius=12
+            control_card, fg_color=COLORS["surface_accent"], corner_radius=10
         )
         master_container.grid(row=2, column=0, sticky="ew", padx=20, pady=(5, 10))
 
@@ -64,7 +67,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         )
         self.master_checkbox.pack(side="right", padx=15)
 
-        # Reminder Interval (Moved from settings for better context)
         self.interval_slider = ctk.CTkSlider(
             control_card,
             button_color=COLORS["accent"],
@@ -77,7 +79,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         self.interval_slider.set(self.controller.settings["reminder_interval"])
         self.interval_slider.grid(row=3, column=0, sticky="ew", padx=20, pady=(10, 0))
 
-        # Bind scroll event to adjust reminder interval
         self.interval_slider.bind("<MouseWheel>", self._on_interval_scroll)
         self.interval_slider.bind("<Button-4>", self._on_interval_scroll)
         self.interval_slider.bind("<Button-5>", self._on_interval_scroll)
@@ -89,14 +90,14 @@ class RemindersFrame(ctk.CTkScrollableFrame):
             interval_info_frame,
             text="Interval: ",
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         ).pack(side="left")
 
         self.interval_entry = ctk.CTkEntry(
             interval_info_frame,
             width=60,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         )
         self.interval_entry.insert(
             0, str(int(self.controller.settings["reminder_interval"]))
@@ -108,12 +109,17 @@ class RemindersFrame(ctk.CTkScrollableFrame):
             interval_info_frame,
             text="minutes",
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            text_color=COLORS["button_text"],
+            text_color=COLORS["text_body"],
         ).pack(side="left")
 
-        # Phrases Management Card
-        phrases_card = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=20)
-        phrases_card.pack(fill="x", pady=10)
+        phrases_card = ctk.CTkFrame(
+            self,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        phrases_card.pack(fill="x", pady=8)
         phrases_card.columnconfigure(0, weight=1)
 
         self.create_section_title(phrases_card, "Reminder Phrases", 1)
@@ -124,7 +130,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
 
         self.load_phrases()
 
-        # Enable scroll propagation
         enable_scroll_propagation(self, self, ignore_widgets=[self.interval_slider])
 
     def create_section_title(self, master, text, row):
@@ -137,40 +142,37 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         label.grid(row=row, column=0, padx=20, pady=(20, 10), sticky="w")
 
     def load_phrases(self):
-        # Clear existing
         for widget in self.phrases_container.winfo_children():
             widget.destroy()
 
         for i, reminder in enumerate(self.controller.reminder_manager.reminders):
             self.create_phrase_item(reminder, i)
 
-        # Add Phrase button
         add_btn = ctk.CTkButton(
             self.phrases_container,
             text="+ Add New Reminder Phrase",
             command=self.add_new_phrase,
             fg_color="transparent",
             text_color=COLORS["accent"],
-            hover_color=COLORS["border"],
+            hover_color=COLORS["surface_accent"],
             height=40,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
             border_width=2,
             border_color=COLORS["accent"],
-            corner_radius=12,
+            corner_radius=10,
         )
         add_btn.pack(fill="x", padx=10, pady=(15, 5))
 
     def create_phrase_item(self, reminder, index):
         item_frame = ctk.CTkFrame(
             self.phrases_container,
-            fg_color="#F5F3FF",
-            corner_radius=12,
+            fg_color=COLORS["surface_accent"],
+            corner_radius=10,
             border_width=1,
             border_color=COLORS["border"],
         )
-        item_frame.pack(fill="x", padx=5, pady=5)
+        item_frame.pack(fill="x", padx=5, pady=4)
 
-        # Checkbox to enable/disable
         check_var = ctk.BooleanVar(value=reminder["enabled"])
         checkbox = ctk.CTkCheckBox(
             item_frame,
@@ -187,7 +189,7 @@ class RemindersFrame(ctk.CTkScrollableFrame):
 
         entry = ctk.CTkEntry(
             item_frame,
-            fg_color="white",
+            fg_color=COLORS["card_bg"],
             border_width=1,
             border_color=COLORS["border"],
             font=ctk.CTkFont(family=FONT_FAMILY, size=13),
@@ -198,7 +200,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         entry.insert(0, reminder["text"])
         entry.pack(side="left", fill="x", expand=True, padx=5, pady=10)
 
-        # Update logic
         entry.bind("<FocusOut>", lambda e: self.update_phrase_text(index, entry.get()))
         entry.bind("<Return>", lambda e: self.update_phrase_text(index, entry.get()))
 
@@ -252,7 +253,6 @@ class RemindersFrame(ctk.CTkScrollableFrame):
             pass
 
     def _on_interval_scroll(self, event):
-        """Adjust reminder interval slider on mouse scroll"""
         if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
             delta = 5
         elif event.num == 5 or (hasattr(event, "delta") and event.delta < 0):
