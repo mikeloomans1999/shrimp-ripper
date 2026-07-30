@@ -1,3 +1,5 @@
+import tkinter as tk
+
 import customtkinter as ctk
 import cv2
 from PIL import Image
@@ -112,8 +114,19 @@ class FeedFrame(ctk.CTkFrame):
             cv2image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGBA)
             img = Image.fromarray(cv2image)
             imgtk = ctk.CTkImage(light_image=img, dark_image=img, size=(640, 480))
-            self.video_label.configure(image=imgtk, text="")
-            self.video_label.image = imgtk
+            try:
+                self.video_label.configure(image=imgtk, text="")
+                self.video_label.image = imgtk
+            except (ModuleNotFoundError, tk.TclError):
+                # Keep tracking functional if a future package omits Pillow's
+                # optional Tk bridge; the PyInstaller spec includes it explicitly.
+                self.controller.video_var.set(False)
+                self.controller.settings["show_video"] = False
+                self.video_label.configure(
+                    image=None,
+                    text="Camera preview unavailable",
+                    text_color=COLORS["danger_text"],
+                )
         else:
             self.video_label.configure(
                 image=None, text=status_text, text_color=text_color

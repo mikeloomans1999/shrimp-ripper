@@ -22,14 +22,22 @@ This program recognizes when you are compromising your posture, gives you an ale
 
 Shrimp Ripper uses MediaPipe's Pose Landmarker (Lite model) to monitor your upper body posture in real-time. It calculates a posture score based on three main metrics:
 
-1. **Leaning Forward**: Measured by the distance between your eyes in the camera image. As you lean closer to the screen, this distance increases.
+1. **Leaning Forward**: Measured using eye width normalized by shoulder width, making the result less sensitive to camera distance and resolution.
 2. **Looking Down**: Measured by the angle between your nose tip and the midpoint of your eyes. Looking down excessively for long periods is a common cause of neck strain.
 3. **Neck Craning (Protrusion)**: A sophisticated metric that compares the relative Z-depth (forward/backward) of your eyes against your shoulders. This distinguishes between moving your whole body forward and jutting your neck out (craning).
 
 ### Rest Mode
 When the camera cannot detect your eyes (e.g., you stepped away from your desk), the application enters **Rest Mode**:
 - **CPU Savings**: The processing frequency is reduced significantly (0.2 FPS).
-- **Smart Scoring**: It stops recording posture data to avoid skewing your daily statistics.
+- **Smart Scoring**: It pauses both the live average and database recording instead of treating an absent user as perfect posture.
+
+### Recognition stability
+
+- Calibration uses the median of multiple high-confidence frames and rejects an unstable pose.
+- Posture metrics are smoothed over time to reduce one-frame spikes.
+- Alert hysteresis prevents repeated good/bad transitions near the configured threshold.
+- Live warnings identify the dominant issue: leaning forward, looking down, neck craning, or the chin drifting toward the chest.
+- The optional Face Landmarker samples the chin at 2 FPS and normalizes its distance to the shoulders. Pose Lite remains the primary detector if the chin signal is unavailable.
 
 ## Project Structure
 
@@ -41,6 +49,7 @@ When the camera cannot detect your eyes (e.g., you stepped away from your desk),
   │   ├── eyes/            # Health reminder management
   │   └── gui/             # CustomTkinter interface & frames
   ├── pose_landmarker.task # ML Model
+  ├── face_landmarker.task # Optional low-frequency chin detection model
   ├── main.py              # Entry point
   └── ...
 ```

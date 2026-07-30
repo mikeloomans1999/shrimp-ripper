@@ -3,16 +3,36 @@ Function for computer vision logic using the mediapipe and opencv library and th
 """
 
 import json
+import logging
 import os
 import time
+from typing import Optional
 
 import cv2
 import numpy as np
-import mediapipe as mp
-from mediapipe.tasks import python
-from mediapipe.tasks.python import vision
 from shrimp_ripper.utils import get_resource_path
 from shrimp_ripper.computer_vision.touch_detection import is_hand_touching_face
+from shrimp_ripper.computer_vision.posture_scoring import (
+    PostureMetrics,
+    calculate_normalized_chin_metric,
+    calculate_stable_baseline,
+    calculate_stable_scalar_baseline,
+    calculate_posture_score,
+    smooth_metrics,
+)
+
+
+CALIBRATION_TARGET_SAMPLES = 30
+CALIBRATION_MIN_SAMPLES = 15
+CALIBRATION_MAX_FRAMES = 90
+CHIN_LANDMARK_INDEX = 152
+FACE_DETECTION_INTERVAL = 0.5
+
+LOGGER = logging.getLogger(__name__)
+
+mp = None
+python = None
+vision = None
 
 
 def list_available_cameras():
@@ -47,18 +67,51 @@ def list_available_cameras():
     return available_cameras
 
 
-# Attempt to import drawing utilities, but provide fallback if missing
-try:
-    from mediapipe.tasks.python.vision import drawing_utils
-    from mediapipe.tasks.python.vision import drawing_styles
+drawing_utils = None
+drawing_styles = None
 
-    HAS_DRAWING_UTILS = True
-except ImportError:
-    HAS_DRAWING_UTILS = False
+
+def _load_mediapipe_tasks():
+    """Load MediaPipe task modules only when an analyzer is constructed."""
+    global python, vision
+    if python is None:
+        from mediapipe.tasks import python as mediapipe_python
+
+        python = mediapipe_python
+    if vision is None:
+        from mediapipe.tasks.python import vision as mediapipe_vision
+
+        vision = mediapipe_vision
+
+
+def _load_mediapipe_core():
+    """Load MediaPipe image primitives only when processing a frame."""
+    global mp
+    if mp is None:
+        import mediapipe as mediapipe_module
+
+        mp = mediapipe_module
+
+
+def _load_drawing_utilities():
+    """Load optional landmark drawing helpers on first use."""
+    global drawing_styles, drawing_utils
+    if drawing_utils is not None and drawing_styles is not None:
+        return
+    try:
+        from mediapipe.tasks.python.vision import drawing_styles as styles
+        from mediapipe.tasks.python.vision import drawing_utils as utils
+
+        drawing_styles = styles
+        drawing_utils = utils
+    except ImportError:
+        drawing_styles = False
+        drawing_utils = False
 
 
 class PostureAnalyzer:
     def __init__(self, camera_index=0):
+        _load_mediapipe_tasks()
         self.cap = cv2.VideoCapture(camera_index)
         if not self.cap.isOpened():
             # Try alternative backend if default fails
@@ -70,7 +123,7 @@ class PostureAnalyzer:
 
         self.fps = 0.2
         self.last_frame_time = 0
-        self.baseline_eye_dist = 0.05  # Default baseline
+        self.baseline_eye_dist = 0.25  # Eye width normalized by shoulder width
         self.baseline_nose_ratio = 0.5  # Default baseline (nose_v_dist / eye_dist)
 
         # Initialize MediaPipe Pose Landmarker
@@ -87,17 +140,39 @@ class PostureAnalyzer:
         )
         self.detector = vision.PoseLandmarker.create_from_options(options)
 
+        self.face_detector = None
+        try:
+            face_model_path = get_resource_path("face_landmarker.task")
+            face_options = vision.FaceLandmarkerOptions(
+                base_options=python.BaseOptions(model_asset_path=face_model_path),
+                running_mode=vision.RunningMode.IMAGE,
+                num_faces=1,
+                min_face_detection_confidence=0.5,
+                min_face_presence_confidence=0.5,
+                min_tracking_confidence=0.5,
+            )
+            self.face_detector = vision.FaceLandmarker.create_from_options(face_options)
+        except (OSError, RuntimeError, ValueError) as exc:
+            LOGGER.warning("Chin detection is unavailable: %s", exc)
+
         self.in_rest_mode = False
         self.normal_fps = 0.5
         self.rest_fps = 0.2  # Check every 5 seconds when resting
         self.baseline_look_down_angle = 0.0
         self.baseline_craning_angle = 0.0
+        self.smoothed_metrics: Optional[PostureMetrics] = None
+        self.last_calibration_error = ""
+        self.baseline_chin_metric: Optional[float] = None
+        self.smoothed_chin_metric: Optional[float] = None
+        self.cached_chin_metric: Optional[float] = None
+        self.last_face_detection_time = 0.0
 
     def set_fps(self, fps):
         self.fps = fps
         self.normal_fps = fps
 
     def _get_metrics(self, frame):
+        _load_mediapipe_core()
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
         detection_result = self.detector.detect(mp_image)
@@ -127,6 +202,10 @@ class PostureAnalyzer:
             or left_eye.visibility < 0.7
             or right_eye.visibility < 0.7
             or nose.visibility < 0.7
+            or left_shoulder.presence < 0.6
+            or right_shoulder.presence < 0.6
+            or left_shoulder.visibility < 0.6
+            or right_shoulder.visibility < 0.6
         ):
             return None, detection_result
 
@@ -134,13 +213,24 @@ class PostureAnalyzer:
         eye_min_x = min(left_eye.x, right_eye.x)
         eye_max_x = max(left_eye.x, right_eye.x)
         eye_width = eye_max_x - eye_min_x
-        if nose.x < eye_min_x - eye_width * 0.5 or nose.x > eye_max_x + eye_width * 0.5:
+        eye_mid_x = (left_eye.x + right_eye.x) / 2
+        if eye_width < 1e-6 or abs(nose.x - eye_mid_x) > eye_width * 0.65:
             return None, detection_result
 
         # Eye distance (2D)
         eye_dist = (
             (left_eye.x - right_eye.x) ** 2 + (left_eye.y - right_eye.y) ** 2
         ) ** 0.5
+        shoulder_dist = (
+            (left_shoulder.x - right_shoulder.x) ** 2
+            + (left_shoulder.y - right_shoulder.y) ** 2
+        ) ** 0.5
+        if shoulder_dist < 1e-6 or eye_dist < 1e-6:
+            return None, detection_result
+
+        # Camera-distance changes affect both measurements, so this ratio is
+        # substantially more stable than raw eye distance.
+        forward_ratio = eye_dist / shoulder_dist
 
         # Looking down angle (using vertical distance between nose and eye midpoint)
         eye_mid_y = (left_eye.y + right_eye.y) / 2
@@ -156,27 +246,93 @@ class PostureAnalyzer:
         dz = eye_mid_z - shoulder_mid_z  # negative if eyes are forward
         craning_angle = np.arctan2(-dz, dy)
 
-        return (eye_dist, look_down_angle, craning_angle), detection_result
+        return (forward_ratio, look_down_angle, craning_angle), detection_result
 
-    def calibrate(self):
-        ret, frame = self.cap.read()
-        if not ret:
+    def _get_chin_metric(self, frame, pose_result, force=False):
+        """Measure chin-to-shoulder spacing, normalized by shoulder width."""
+        if self.face_detector is None or not pose_result.pose_landmarks:
             return None
 
-        metrics, _ = self._get_metrics(frame)
-        if metrics:
-            (
-                self.baseline_eye_dist,
-                self.baseline_look_down_angle,
-                self.baseline_craning_angle,
-            ) = metrics
-            # Return same signature as before to keep compatibility with app.py if possible
-            return (
-                self.baseline_look_down_angle,
-                self.baseline_eye_dist,
-                self.baseline_craning_angle,
-            )
-        return None
+        _load_mediapipe_core()
+        current_time = time.time()
+        if (
+            not force
+            and current_time - self.last_face_detection_time < FACE_DETECTION_INTERVAL
+        ):
+            return self.cached_chin_metric
+
+        self.last_face_detection_time = current_time
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+        try:
+            face_result = self.face_detector.detect(mp_image)
+        except RuntimeError as exc:
+            LOGGER.warning("Disabling chin detection after inference failure: %s", exc)
+            self.face_detector.close()
+            self.face_detector = None
+            self.cached_chin_metric = None
+            return None
+
+        if not face_result.face_landmarks:
+            self.cached_chin_metric = None
+            return None
+
+        face_landmarks = face_result.face_landmarks[0]
+        if len(face_landmarks) <= CHIN_LANDMARK_INDEX:
+            self.cached_chin_metric = None
+            return None
+
+        pose_landmarks = pose_result.pose_landmarks[0]
+        left_shoulder = pose_landmarks[11]
+        right_shoulder = pose_landmarks[12]
+        chin = face_landmarks[CHIN_LANDMARK_INDEX]
+        self.cached_chin_metric = calculate_normalized_chin_metric(
+            chin.y,
+            (left_shoulder.x, left_shoulder.y),
+            (right_shoulder.x, right_shoulder.y),
+        )
+        return self.cached_chin_metric
+
+    def calibrate(self):
+        """Build a stable baseline from multiple high-confidence frames."""
+        samples = []
+        chin_samples = []
+        self.last_calibration_error = ""
+
+        for _ in range(CALIBRATION_MAX_FRAMES):
+            ret, frame = self.cap.read()
+            if not ret:
+                continue
+            metrics, pose_result = self._get_metrics(frame)
+            if metrics is not None:
+                samples.append(metrics)
+                chin_metric = self._get_chin_metric(frame, pose_result, force=True)
+                if chin_metric is not None:
+                    chin_samples.append(chin_metric)
+            if len(samples) >= CALIBRATION_TARGET_SAMPLES:
+                break
+
+        baseline, self.last_calibration_error = calculate_stable_baseline(
+            samples, CALIBRATION_MIN_SAMPLES
+        )
+        if baseline is None:
+            return None
+
+        (
+            self.baseline_eye_dist,
+            self.baseline_look_down_angle,
+            self.baseline_craning_angle,
+        ) = baseline
+        self.baseline_chin_metric = calculate_stable_scalar_baseline(
+            chin_samples, CALIBRATION_MIN_SAMPLES
+        )
+        self.smoothed_metrics = None
+        self.smoothed_chin_metric = None
+        return (
+            self.baseline_look_down_angle,
+            self.baseline_eye_dist,
+            self.baseline_craning_angle,
+        )
 
     def draw_landmarks_on_image(self, rgb_image, detection_result):
         if not detection_result or not detection_result.pose_landmarks:
@@ -189,7 +345,8 @@ class PostureAnalyzer:
         for idx in range(len(pose_landmarks_list)):
             pose_landmarks = pose_landmarks_list[idx]
 
-            if HAS_DRAWING_UTILS:
+            _load_drawing_utilities()
+            if drawing_utils and drawing_styles:
                 drawing_utils.draw_landmarks(
                     image=annotated_image,
                     landmark_list=pose_landmarks,
@@ -222,7 +379,9 @@ class PostureAnalyzer:
         data = {
             "eyes": [],
             "nose": {},
-            "score": 100.0,
+            "score": None,
+            "component_scores": {},
+            "posture_issue": None,
             "shoulders": [],
             "in_rest_mode": self.in_rest_mode,
             "face_touching": False,
@@ -231,7 +390,17 @@ class PostureAnalyzer:
 
         if metrics and result:
             self.in_rest_mode = False
-            eye_dist, look_angle, crane_angle = metrics
+            data["in_rest_mode"] = False
+            self.smoothed_metrics = smooth_metrics(self.smoothed_metrics, metrics)
+            forward_ratio, look_angle, crane_angle = self.smoothed_metrics
+            chin_metric = self._get_chin_metric(frame, result)
+            if chin_metric is not None:
+                if self.smoothed_chin_metric is None:
+                    self.smoothed_chin_metric = chin_metric
+                else:
+                    self.smoothed_chin_metric = (
+                        0.3 * chin_metric + 0.7 * self.smoothed_chin_metric
+                    )
             h, w, _ = frame.shape
             landmarks = result.pose_landmarks[0]
 
@@ -298,40 +467,23 @@ class PostureAnalyzer:
                     2,
                 )
 
-            # Score calculation
-            # 1. Leaning forward: eye_dist > baseline_eye_dist
-            dist_score = 100
-            if eye_dist > self.baseline_eye_dist:
-                dist_score = max(
-                    0,
-                    100
-                    - (eye_dist - self.baseline_eye_dist)
-                    / self.baseline_eye_dist
-                    * 500,
-                )
-
-            # 2. Looking down: look_angle > baseline_look_down_angle
-            look_score = 100
-            if look_angle > self.baseline_look_down_angle:
-                # Difference in angle (radians). 0.2 rad (~11 deg) increase results in significant drop
-                look_score = max(
-                    0, 100 - (look_angle - self.baseline_look_down_angle) * 500
-                )
-
-            # 3. Craning neck: crane_angle > baseline_craning_angle
-            crane_score = 100
-            if crane_angle > self.baseline_craning_angle:
-                # 0.2 rad increase results in significant drop
-                crane_score = max(
-                    0, 100 - (crane_angle - self.baseline_craning_angle) * 500
-                )
-
-            data["score"] = (dist_score + look_score + crane_score) / 3
+            score, component_scores, posture_issue = calculate_posture_score(
+                (forward_ratio, look_angle, crane_angle),
+                (
+                    self.baseline_eye_dist,
+                    self.baseline_look_down_angle,
+                    self.baseline_craning_angle,
+                ),
+                self.smoothed_chin_metric,
+                self.baseline_chin_metric,
+            )
+            data["score"] = score
+            data["component_scores"] = component_scores
+            data["posture_issue"] = posture_issue
         else:
             self.in_rest_mode = True
-            data["score"] = (
-                100.0  # Default to good score when no one is present to avoid alerts
-            )
+            self.smoothed_metrics = None
+            self.smoothed_chin_metric = None
             data["in_rest_mode"] = True
 
         return frame, data
@@ -339,6 +491,8 @@ class PostureAnalyzer:
     def release(self):
         self.cap.release()
         self.detector.close()
+        if self.face_detector is not None:
+            self.face_detector.close()
 
 
 def main():

@@ -15,6 +15,10 @@ import customtkinter as ctk
 import tkinter as tk
 
 from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
+from shrimp_ripper.computer_vision.posture_scoring import (
+    ISSUE_LABELS,
+    update_bad_posture_state,
+)
 from shrimp_ripper.database.db_logic import Database
 from shrimp_ripper.eyes.reminders import ReminderManager
 from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
@@ -69,6 +73,8 @@ class ShrimpRipperApp(ctk.CTk):
         self.last_notification_time = 0
         self.notification_cooldown = 5.0
         self.bad_posture_start_time = 0
+        self.posture_is_bad = False
+        self.current_posture_issue = None
         self.last_reminder_time = time.time()
 
         # Face-touch alert state
@@ -181,8 +187,9 @@ class ShrimpRipperApp(ctk.CTk):
             )
             self.update()
 
+            calibrating_analyzer = self.analyzer
             result, self.analyzer = calibrate_and_manage_camera(
-                self.analyzer, keep_camera_open
+                calibrating_analyzer, keep_camera_open
             )
 
             if result:
@@ -199,9 +206,10 @@ class ShrimpRipperApp(ctk.CTk):
                     ),
                 )
             else:
+                error = calibrating_analyzer.last_calibration_error
                 self.settings_frame.calibrate_button.configure(
                     state="normal",
-                    text="Calibration failed - Try Again",
+                    text=error or "Calibration failed - Try Again",
                     fg_color=COLORS["danger"],
                 )
                 self.after(
@@ -233,7 +241,6 @@ class ShrimpRipperApp(ctk.CTk):
                 self.is_tracking = True
                 self.score_buffer = []
                 self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
-                self.rolling_buffer.append(100.0)  # Initial score
                 self.last_db_save_time = time.time()
                 self.feed_frame.update_tracking_button(True)
                 self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
@@ -246,6 +253,8 @@ class ShrimpRipperApp(ctk.CTk):
                 self.feed_frame.update_tracking_button(False)
         else:
             self.is_tracking = False
+            self.posture_is_bad = False
+            self.current_posture_issue = None
             # Save remaining buffer
             if self.score_buffer:
                 avg_score = sum(self.score_buffer) / len(self.score_buffer)
@@ -269,18 +278,17 @@ class ShrimpRipperApp(ctk.CTk):
         result = self.analyzer.get_frame_data()
         if result:
             frame, data = result
-            # Update rolling average (10 samples for 1s interval * 10s = 10 samples)
-            # Actually self.settings["fps"] tells us how many samples per second.
-            # If fps is 5, 10 seconds is 50 samples.
-            self.rolling_buffer.append(data["score"])
-            self.current_score = sum(self.rolling_buffer) / len(self.rolling_buffer)
-
-            self.feed_frame.update_score(self.current_score, self.settings["threshold"])
-            self.update_tray_icon()
-
-            # Save score to DB (buffered by minute) if not in rest mode
-            if not data.get("in_rest_mode", False):
+            score = data.get("score")
+            if score is not None:
+                self.rolling_buffer.append(score)
+                self.current_score = sum(self.rolling_buffer) / len(self.rolling_buffer)
+                self.current_posture_issue = data.get("posture_issue")
+                self.feed_frame.update_score(
+                    self.current_score, self.settings["threshold"]
+                )
+                self.update_tray_icon()
                 self.score_buffer.append(self.current_score)
+
             if time.time() - self.last_db_save_time >= 60:
                 if self.score_buffer:
                     avg_score = sum(self.score_buffer) / len(self.score_buffer)
@@ -288,8 +296,18 @@ class ShrimpRipperApp(ctk.CTk):
                     self.score_buffer = []
                 self.last_db_save_time = time.time()
 
-            # Check for bad posture
-            if self.current_score < self.settings["threshold"]:
+            # Use hysteresis so borderline readings do not flicker between states.
+            if score is not None:
+                self.posture_is_bad = update_bad_posture_state(
+                    self.current_score,
+                    self.settings["threshold"],
+                    self.posture_is_bad,
+                )
+            else:
+                self.posture_is_bad = False
+                self.bad_posture_start_time = 0
+
+            if self.posture_is_bad:
                 if self.bad_posture_start_time == 0:
                     self.bad_posture_start_time = time.time()
                 if (
@@ -297,8 +315,20 @@ class ShrimpRipperApp(ctk.CTk):
                     >= self.settings["grace_period"]
                 ):
                     self.notify_user()
-            else:
+            elif score is not None:
                 self.bad_posture_start_time = 0
+
+            if data.get("in_rest_mode"):
+                self.feed_frame.update_status(
+                    "Rest mode — no score recorded", COLORS["text_secondary"]
+                )
+            elif self.posture_is_bad:
+                issue = ISSUE_LABELS.get(
+                    self.current_posture_issue, "Bad posture detected"
+                )
+                self.feed_frame.update_status(issue, COLORS["danger_text"])
+            else:
+                self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
 
             # Check for face touching
             if data.get("face_touching"):
@@ -315,11 +345,17 @@ class ShrimpRipperApp(ctk.CTk):
                 # Prioritize messaging: face-touch > bad posture > normal
                 status_text = "Tracking Active (Video Hidden)"
                 text_color = COLORS["accent"]
-                if data.get("face_touching"):
+                if data.get("in_rest_mode"):
+                    status_text = "Rest mode — no posture score recorded"
+                    text_color = COLORS["text_secondary"]
+                elif data.get("face_touching"):
                     status_text = "⚠️ FACE TOUCH DETECTED ⚠️"
                     text_color = COLORS["danger_text"]
-                elif self.current_score < self.settings["threshold"]:
-                    status_text = "⚠️ BAD POSTURE DETECTED ⚠️"
+                elif self.posture_is_bad:
+                    issue = ISSUE_LABELS.get(
+                        self.current_posture_issue, "Bad posture detected"
+                    )
+                    status_text = f"⚠️ {issue.upper()} ⚠️"
                     text_color = COLORS["danger_text"]
                 self.feed_frame.update_video_feed(
                     status_text=status_text, text_color=text_color
@@ -338,9 +374,12 @@ class ShrimpRipperApp(ctk.CTk):
         self.db.save_warning()
 
         if self.sound_var.get():
+            issue = ISSUE_LABELS.get(
+                self.current_posture_issue, "Your posture is slipping"
+            )
             send_notification(
                 "Posture Alert",
-                "Your posture is slipping! Sit up straight.",
+                f"{issue}. Adjust your position and sit comfortably upright.",
                 timeout=20,
             )
 

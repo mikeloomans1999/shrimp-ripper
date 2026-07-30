@@ -1,0 +1,217 @@
+# You can override the included template(s) by including variable overrides
+# SAST customization: https://docs.gitlab.com/ee/user/application_security/sast/#customizing-the-sast-settings
+# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure
+# Dependency Scanning customization: https://docs.gitlab.com/ee/user/application_security/dependency_scanning/#customizing-the-dependency-scanning-settings
+# Container Scanning customization: https://docs.gitlab.com/ee/user/application_security/container_scanning/#customizing-the-container-scanning-settings
+# Note that environment variables can be set in several places
+# See https://docs.gitlab.com/ee/ci/variables/#cicd-variable-precedence
+stages:
+  - sast_test
+  - test
+  - test_main
+  - pytest_matrix
+  - code_quality
+  - build
+  - build_binaries
+  - badges
+  - deploy
+
+pytest:
+  image: continuumio/miniconda3:25.1.1-2
+  stage: test
+  before_script:
+    - conda create -n java_env python=3.12.5 && source activate java_env
+    - conda install -c conda-forge zlib=1.3.1 --force-reinstall
+    - conda install -c conda-forge openjdk=23.0.1 -y
+    - conda install conda-forge::gcc -y
+    - pip install -e .
+    - pip install -r installation/requirements.txt
+    - pip install pytest pytest-cov coverage-badge
+  script:
+    - export PYTHONPATH=$PYTHONPATH:$(pwd)
+    - python -m pytest --cov=shrimp_ripper --cov-report=xml --junitxml=pytest.xml tests/
+    - mkdir -p public
+    - coverage-badge -o public/coverage.svg || echo "coverage-badge generation skipped"
+  artifacts:
+    when: always
+    reports:
+      junit: pytest.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - pytest.xml
+      - coverage.xml
+      - public/coverage.svg
+  coverage: '/Total.+ ([0-9]{1,3}%)/'
+  rules:
+    - allow_failure: true
+
+
+pytest_matrix:
+  image: continuumio/miniconda3:25.1.1-2
+  stage: test
+  parallel:
+    matrix:
+      - PYTHON_VERSION: [ "3.10", "3.11", "3.12", "3.13", "3.14.2" ]
+  before_script:
+    - conda create -n test_env python=${PYTHON_VERSION} -y && source activate test_env
+    - conda install -c conda-forge zlib=1.3.1 --force-reinstall
+    - conda install -c conda-forge openjdk=23.0.1 -y
+    - conda install conda-forge::gcc conda-forge::gxx -y
+    - pip install -e .
+    - pip install -r installation/requirements.txt
+    - pip install pytest pytest-cov coverage-badge
+  script:
+    - export PYTHONPATH=$PYTHONPATH:$(pwd)
+    - python -m pytest --cov=shrimp_ripper --cov-report=xml --junitxml=pytest-${PYTHON_VERSION}.xml tests/
+    - mkdir -p public
+    - coverage-badge -o public/coverage-${PYTHON_VERSION}.svg || echo "coverage-badge generation skipped"
+  artifacts:
+    when: always
+    reports:
+      junit: pytest-${PYTHON_VERSION}.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - pytest-${PYTHON_VERSION}.xml
+      - coverage.xml
+      - public/coverage-${PYTHON_VERSION}.svg
+  coverage: '/Total.+ ([0-9]{1,3}%)/'
+  rules:
+    - when: manual
+    - allow_failure: true
+
+
+pytest_main:
+  image: continuumio/miniconda3:25.3.1-1
+  stage: test_main
+  before_script:
+    - conda create -n java_env python=3.12.5 && source activate java_env
+    - conda install -c conda-forge zlib=1.3.1 --force-reinstall
+    - conda install -c conda-forge openjdk=23.0.1 -y
+    - conda install conda-forge::gcc -y
+    - pip install -e .
+    - pip install -r installation/requirements.txt
+    - pip install pytest pytest-cov
+  script:
+    - ls
+    - pwd
+    - python3 -m pytest --cov=. --junitxml=pyTests.xml tests/test_*.py
+    - ls .
+  artifacts:
+    when: always
+    reports:
+      junit: pyTests.xml
+    paths:
+      - pyTests.xml
+  rules:
+    - when: manual
+      allow_failure: true
+    
+
+
+pylint:
+  stage: code_quality
+  image: continuumio/miniconda3:25.3.1-1
+  before_script:
+    - pip install pylint pylint-exit anybadge
+  script:
+    - mkdir -p public
+    - pylint --ignore-imports=y --output-format=text . | tee ./pylint.log || pylint-exit $?
+    - PYLINT_SCORE=$(sed -n 's/^Your code has been rated at \([-0-9.]*\)\/.*/\1/p' ./pylint.log)
+    - echo "Pylint score is $PYLINT_SCORE"
+    - anybadge --label=Pylint  --value="$PYLINT_SCORE" --file=public/pylint.svg 2=red 4=orange 8=yellow 10=green
+  artifacts:
+    paths:
+      - public/pylint.svg
+      - pylint.log
+
+pages:
+  stage: deploy
+  image: continuumio/miniconda3:25.1.1-2
+  dependencies:
+    - pytest
+    - pylint
+  script:
+    - ls -l .
+  artifacts:
+    paths:
+      - public/pylint.svg
+      - public/coverage.svg
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+build-job:
+  stage: build
+  image: python:3-bookworm
+  script:
+    - python -m pip install -U build
+    - python -m build
+  artifacts:
+    paths:
+      - "dist/"
+
+publish-job:
+  stage: deploy
+  image: python:3-bookworm
+  dependencies:
+    - build-job
+  id_tokens:
+    PYPI_ID_TOKEN:
+      aud: pypi
+  script:
+    - python -m pip install -U twine
+    - twine upload dist/*
+  rules:
+      - if: $CI_COMMIT_BRANCH == "main"
+
+sast:
+  stage: sast_test
+include:
+- template: Security/SAST.gitlab-ci.yml
+
+build_linux_binary:
+  stage: build_binaries
+  image: python:3.11-slim-bookworm
+  before_script:
+    - pip install -U pip
+    - pip install pyinstaller
+    - pip install -r installation/requirements.txt
+  script:
+    - pyinstaller main.spec --distpath dist/linux
+  artifacts:
+    paths:
+      - dist/linux/
+
+build_windows_binary:
+  stage: build_binaries
+  image: python:3.11-windowsservercore # Requires a Windows runner
+  tags:
+    - windows # Placeholder for Windows runner
+  before_script:
+    - pip install -U pip
+    - pip install pyinstaller
+    - pip install -r installation/requirements.txt
+  script:
+    - pyinstaller main.spec --distpath dist/windows
+  artifacts:
+    paths:
+      - dist/windows/
+
+build_macos_binary:
+  stage: build_binaries
+  image: python:3.11-slim-bookworm # Placeholder, ideally needs a macOS runner for a true macOS binary
+  tags:
+    - macos # Placeholder for macOS runner
+  before_script:
+    - pip install -U pip
+    - pip install pyinstaller
+    - pip install -r installation/requirements.txt
+  script:
+    - pyinstaller main.spec --distpath dist/macos
+  artifacts:
+    paths:
+      - dist/macos/
+
