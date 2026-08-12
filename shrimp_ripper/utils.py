@@ -11,5 +11,9 @@ def get_resource_path(relative_path):
 
     path = os.path.join(base_path, relative_path)
     if not os.path.exists(path):
+        # Fallback for dev if not found relative to base_path
+        dev_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", relative_path))
+        if os.path.exists(dev_path):
+            return dev_path
         return os.path.abspath(relative_path)
     return path

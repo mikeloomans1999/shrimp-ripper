@@ -47,9 +47,9 @@ When the camera cannot detect your eyes (e.g., you stepped away from your desk),
   │   ├── computer_vision/ # CV logic with MediaPipe Pose
   │   ├── database/        # SQLite storage & statistics
   │   ├── eyes/            # Health reminder management
-  │   └── gui/             # CustomTkinter interface & frames
-  ├── pose_landmarker.task # ML Model
-  ├── face_landmarker.task # Optional low-frequency chin detection model
+  │   ├── gui/             # CustomTkinter interface & frames
+  │   ├── models/          # MediaPipe model files
+  │   └── fonts/           # TrueType fonts
   ├── main.py              # Entry point
   └── ...
 ```
@@ -60,7 +60,7 @@ When the camera cannot detect your eyes (e.g., you stepped away from your desk),
    ```bash
    pip install -r installation/requirements.txt
    ```
-2. **Model File**: Ensure `pose_landmarker.task` is in the project root.
+2. **Model File**: Ensure `pose_landmarker.task` is in `shrimp_ripper/models/`.
 3. **Run the application**:
    ```bash
    python main.py

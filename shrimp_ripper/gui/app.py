@@ -21,7 +21,7 @@ from shrimp_ripper.computer_vision.posture_scoring import (
 )
 from shrimp_ripper.database.db_logic import Database
 from shrimp_ripper.eyes.reminders import ReminderManager
-from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY, GAMIFICATION
 from shrimp_ripper.gui.camera_lifecycle import calibrate_and_manage_camera
 from shrimp_ripper.gui.frames.about_frame import AboutFrame
 from shrimp_ripper.gui.frames.dashboard_frame import DashboardFrame
@@ -54,6 +54,7 @@ class ShrimpRipperApp(ctk.CTk):
         self.settings = {
             "enable_sound": True,
             "use_brightness": False,
+            "low_annoyance": False,
             "threshold": 60.0,
             "grace_period": 30,
             "fps": 5,
@@ -76,6 +77,8 @@ class ShrimpRipperApp(ctk.CTk):
         self.posture_is_bad = False
         self.current_posture_issue = None
         self.last_reminder_time = time.time()
+        self.is_flickering = False
+        self.flicker_phase = False
 
         # Face-touch alert state
         self.face_touch_start_time = 0
@@ -91,6 +94,7 @@ class ShrimpRipperApp(ctk.CTk):
         # UI Variables for modular frames
         self.sound_var = ctk.BooleanVar(value=self.settings["enable_sound"])
         self.bright_var = ctk.BooleanVar(value=self.settings["use_brightness"])
+        self.low_annoyance_var = ctk.BooleanVar(value=self.settings["low_annoyance"])
         self.video_var = ctk.BooleanVar(value=self.settings["show_video"])
         self.reminder_var = ctk.BooleanVar(value=self.settings["reminders_enabled"])
 
@@ -168,6 +172,7 @@ class ShrimpRipperApp(ctk.CTk):
             send_notification("Shrimp Ripper", "Desktop alerts enabled", timeout=5)
 
         self.settings["use_brightness"] = self.bright_var.get()
+        self.settings["low_annoyance"] = self.low_annoyance_var.get()
         self.settings["show_video"] = self.video_var.get()
         self.settings["reminders_enabled"] = self.reminder_var.get()
         # Update rolling buffer size if FPS changed
@@ -286,13 +291,17 @@ class ShrimpRipperApp(ctk.CTk):
                 self.feed_frame.update_score(
                     self.current_score, self.settings["threshold"]
                 )
-                self.update_tray_icon()
                 self.score_buffer.append(self.current_score)
 
             if time.time() - self.last_db_save_time >= 60:
                 if self.score_buffer:
                     avg_score = sum(self.score_buffer) / len(self.score_buffer)
                     self.db.save_score(avg_score)
+
+                    # Gamification: Award XP for good minutes
+                    if avg_score >= self.settings["threshold"]:
+                        self.handle_xp_gain(1)
+
                     self.score_buffer = []
                 self.last_db_save_time = time.time()
 
@@ -339,6 +348,21 @@ class ShrimpRipperApp(ctk.CTk):
             else:
                 self.face_touch_start_time = 0
 
+            # Determine if we should be flickering (Low Annoyance Mode)
+            should_flicker = False
+            if self.low_annoyance_var.get():
+                if self.posture_is_bad and (
+                    time.time() - self.bad_posture_start_time
+                    >= self.settings["grace_period"]
+                ):
+                    should_flicker = True
+                if data.get("face_touching") and (
+                    time.time() - self.face_touch_start_time >= self.face_touch_grace
+                ):
+                    should_flicker = True
+            self.is_flickering = should_flicker
+            self.update_tray_icon()
+
             if self.settings["show_video"]:
                 self.feed_frame.update_video_feed(frame=frame)
             else:
@@ -373,7 +397,7 @@ class ShrimpRipperApp(ctk.CTk):
         self.last_notification_time = current_time
         self.db.save_warning()
 
-        if self.sound_var.get():
+        if self.sound_var.get() and not self.low_annoyance_var.get():
             issue = ISSUE_LABELS.get(
                 self.current_posture_issue, "Your posture is slipping"
             )
@@ -400,7 +424,7 @@ class ShrimpRipperApp(ctk.CTk):
 
         hand_txt = f" ({which_hand} hand)" if which_hand else ""
 
-        if self.sound_var.get():
+        if self.sound_var.get() and not self.low_annoyance_var.get():
             send_notification(
                 "Face Touch Alert",
                 f"Try to avoid touching your face{hand_txt}.",
@@ -503,7 +527,7 @@ class ShrimpRipperApp(ctk.CTk):
         )
         send_notification("Shrimp Ripper Overview", msg, timeout=8)
 
-    def create_tray_icon_image(self, score):
+    def create_tray_icon_image(self, score, highlight=False):
         """Generates a dynamic icon image with the current score and a circle diagram."""
         width = 64
         height = 64
@@ -513,6 +537,12 @@ class ShrimpRipperApp(ctk.CTk):
 
         threshold = self.settings["threshold"]
         color = COLORS["success_text"] if score >= threshold else COLORS["danger_text"]
+
+        if highlight:
+            dc.ellipse(
+                [2, 2, width - 2, height - 2],
+                fill=COLORS["danger"] if score < threshold else COLORS["warning"],
+            )
 
         margin = 4
         # Draw background gray circle for the full track
@@ -536,11 +566,12 @@ class ShrimpRipperApp(ctk.CTk):
 
         # Load a font
         try:
-            # Try to find a system font
-            font = ImageFont.truetype("DejaVuSans-Bold.ttf", 28)
+            font_path = get_resource_path("shrimp_ripper/fonts/DejaVuSans-Bold.ttf")
+            font = ImageFont.truetype(font_path, 28)
         except Exception:
             try:
-                font = ImageFont.truetype("arialbd.ttf", 28)
+                font_path = get_resource_path("shrimp_ripper/fonts/arialbd.ttf")
+                font = ImageFont.truetype(font_path, 28)
             except Exception:
                 font = ImageFont.load_default()
 
@@ -560,7 +591,14 @@ class ShrimpRipperApp(ctk.CTk):
     def update_tray_icon(self):
         """Updates the tray icon image with the current score."""
         if self.tray_icon:
-            self.tray_icon.icon = self.create_tray_icon_image(self.current_score)
+            if self.is_flickering:
+                self.flicker_phase = not self.flicker_phase
+                self.tray_icon.icon = self.create_tray_icon_image(
+                    self.current_score, highlight=self.flicker_phase
+                )
+            else:
+                self.flicker_phase = False
+                self.tray_icon.icon = self.create_tray_icon_image(self.current_score)
 
     def toggle_window(self):
         """Toggles the main window visibility."""
@@ -570,6 +608,30 @@ class ShrimpRipperApp(ctk.CTk):
             self.focus_force()
         else:
             self.withdraw()
+
+    def handle_xp_gain(self, xp_gain):
+        """Handles XP gain and potential level-ups."""
+        stats = self.db.get_stats(threshold=self.settings["threshold"])
+        current_xp = stats["xp"]
+        current_level = stats["level"]
+
+        new_xp = current_xp + xp_gain
+        new_level = current_level
+
+        # Check for level up
+        levels = GAMIFICATION["levels"]
+        for lv_info in levels:
+            if new_xp >= lv_info["xp"]:
+                new_level = lv_info["level"]
+
+        if new_level > current_level:
+            # Level Up!
+            lv_data = next(l for l in levels if l["level"] == new_level)
+            msg = f"Level Up! You are now a {lv_data['title']} {lv_data['emoji']}"
+            send_notification("Shrimp Ripper Evolution", msg, timeout=10)
+            self.db.update_gamification(xp_gain, new_level=new_level)
+        else:
+            self.db.update_gamification(xp_gain)
 
 
 if __name__ == "__main__":

@@ -43,7 +43,15 @@ class SettingsFrame(ctk.CTkScrollableFrame):
             command=self.controller.update_settings,
             base_var=self.controller.bright_var,
         )
-        bright_container.grid(row=3, column=0, sticky="ew", padx=20, pady=(5, 20))
+        bright_container.grid(row=3, column=0, sticky="ew", padx=20, pady=(5, 0))
+
+        low_annoyance_container, self.low_annoyance_switch = self.create_setting_item_button(
+            notif_card,
+            "Low Annoyance Mode (Tray Flicker)",
+            command=self.controller.update_settings,
+            base_var=self.controller.low_annoyance_var,
+        )
+        low_annoyance_container.grid(row=4, column=0, sticky="ew", padx=20, pady=(5, 20))
 
         # Calibration Section
         calib_card = ctk.CTkFrame(

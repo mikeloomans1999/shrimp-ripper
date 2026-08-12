@@ -5,7 +5,7 @@ import matplotlib.dates as mdates
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 import numpy as np
-from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY, GAMIFICATION
 from shrimp_ripper.gui.utils import enable_scroll_propagation
 
 plt.rcParams["font.family"] = "sans-serif"
@@ -36,8 +36,16 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         )
         self.score_ring_container.grid(row=0, column=0, padx=(0, 20), sticky="nsew")
 
+        # ── Gamification Panel (inserted) ──
+        self.gamification_panel = self._build_gamification_panel(top_row)
+        self.gamification_panel.grid(row=0, column=1, padx=(0, 20), sticky="nsew")
+
         self.activity_frame = self._build_activity_panel(top_row)
-        self.activity_frame.grid(row=0, column=1, sticky="nsew")
+        self.activity_frame.grid(row=0, column=2, sticky="nsew")
+
+        top_row.columnconfigure(0, weight=0)
+        top_row.columnconfigure(1, weight=1)
+        top_row.columnconfigure(2, weight=1)
 
         # ── Score Quality Tiers ──
         self.tiers_container = self._build_tiers(self)
@@ -237,6 +245,62 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         ).pack(pady=(0, 18))
 
         return container, (canvas, score_text_id, label_text_id), canvas
+
+    def _build_gamification_panel(self, parent):
+        frame = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["card_bg"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=16,
+        )
+        inner = ctk.CTkFrame(frame, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=20, pady=16)
+
+        header = ctk.CTkFrame(inner, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 10))
+
+        self.level_badge = ctk.CTkLabel(
+            header,
+            text="Lv.1",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=24, weight="bold"),
+            text_color=COLORS["accent"],
+        )
+        self.level_badge.pack(side="left")
+
+        self.shrimp_emoji_label = ctk.CTkLabel(
+            header,
+            text="🦠",
+            font=ctk.CTkFont(size=32),
+        )
+        self.shrimp_emoji_label.pack(side="right")
+
+        self.shrimp_title_label = ctk.CTkLabel(
+            inner,
+            text="Plankton Pipsqueak",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=COLORS["text_body"],
+        )
+        self.shrimp_title_label.pack(anchor="w")
+
+        self.xp_status_label = ctk.CTkLabel(
+            inner,
+            text="0 / 30 XP",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11),
+            text_color=COLORS["text_secondary"],
+        )
+        self.xp_status_label.pack(anchor="w", pady=(2, 8))
+
+        self.xp_progress = ctk.CTkProgressBar(
+            inner,
+            fg_color=COLORS["accent_light"],
+            progress_color=COLORS["accent"],
+            height=8,
+        )
+        self.xp_progress.pack(fill="x")
+        self.xp_progress.set(0)
+
+        return frame
 
     def _build_activity_panel(self, parent):
         frame = ctk.CTkFrame(
@@ -479,11 +543,31 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         trend = self.controller.db.get_trend(threshold=threshold)
 
         self._refresh_score_ring(stats["avg_score"])
+        self._refresh_gamification(stats["xp"], stats["level"])
         self._refresh_activity(stats, trend, threshold)
         self._refresh_tiers(stats["sectional_data"])
         self._refresh_stat_cards(stats, trend)
         self._refresh_time_graph()
         self._refresh_weekly_graph(stats["weekly_usage"])
+
+    def _refresh_gamification(self, xp, level):
+        levels = GAMIFICATION["levels"]
+        lv_data = next((l for l in levels if l["level"] == level), levels[0])
+        next_lv_data = next((l for l in levels if l["level"] == level + 1), None)
+
+        self.level_badge.configure(text=f"Lv.{level}")
+        self.shrimp_emoji_label.configure(text=lv_data["emoji"])
+        self.shrimp_title_label.configure(text=lv_data["title"])
+
+        if next_lv_data:
+            req_xp = next_lv_data["xp"]
+            prev_req = lv_data["xp"]
+            progress = (xp - prev_req) / (req_xp - prev_req)
+            self.xp_status_label.configure(text=f"{xp} / {req_xp} XP")
+            self.xp_progress.set(max(0, min(1, progress)))
+        else:
+            self.xp_status_label.configure(text=f"{xp} XP (MAX LEVEL)")
+            self.xp_progress.set(1)
 
     # ═══════════════════════════════════════════════════════════
     #  Score ring

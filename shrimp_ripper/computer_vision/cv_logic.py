@@ -127,7 +127,7 @@ class PostureAnalyzer:
         self.baseline_nose_ratio = 0.5  # Default baseline (nose_v_dist / eye_dist)
 
         # Initialize MediaPipe Pose Landmarker
-        model_path = get_resource_path("pose_landmarker.task")
+        model_path = get_resource_path("shrimp_ripper/models/pose_landmarker.task")
 
         base_options = python.BaseOptions(model_asset_path=model_path)
         options = vision.PoseLandmarkerOptions(
@@ -142,7 +142,7 @@ class PostureAnalyzer:
 
         self.face_detector = None
         try:
-            face_model_path = get_resource_path("face_landmarker.task")
+            face_model_path = get_resource_path("shrimp_ripper/models/face_landmarker.task")
             face_options = vision.FaceLandmarkerOptions(
                 base_options=python.BaseOptions(model_asset_path=face_model_path),
                 running_mode=vision.RunningMode.IMAGE,

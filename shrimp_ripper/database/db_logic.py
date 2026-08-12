@@ -66,6 +66,20 @@ class Database:
                 )
             """
             )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_gamification (
+                    xp INTEGER DEFAULT 0,
+                    level INTEGER DEFAULT 1
+                )
+            """
+            )
+            # Ensure at least one row exists in user_gamification
+            cursor = self.conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM user_gamification")
+            if cursor.fetchone()[0] == 0:
+                self.conn.execute("INSERT INTO user_gamification (xp, level) VALUES (0, 1)")
+
             # Migration: Add duration column if it doesn't exist
             cursor = self.conn.cursor()
             cursor.execute("PRAGMA table_info(posture_scores)")
@@ -151,6 +165,12 @@ class Database:
         """Returns aggregate statistics based on duration."""
         cursor = self.conn.cursor()
 
+        # Gamification data
+        cursor.execute("SELECT xp, level FROM user_gamification LIMIT 1")
+        row = cursor.fetchone()
+        xp = row[0] if row else 0
+        level = row[1] if row else 1
+
         # Total duration
         cursor.execute("SELECT SUM(duration), AVG(score) FROM posture_scores")
         row = cursor.fetchone()
@@ -227,7 +247,22 @@ class Database:
             "sectional_data": sectional_data,
             "weekly_usage": daily_usage,
             "improvements": improvements,
+            "xp": xp,
+            "level": level,
         }
+
+    def update_gamification(self, xp_gain, new_level=None):
+        """Updates user XP and optionally level."""
+        with self.conn:
+            if new_level is not None:
+                self.conn.execute(
+                    "UPDATE user_gamification SET xp = xp + ?, level = ?",
+                    (xp_gain, new_level),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE user_gamification SET xp = xp + ?", (xp_gain,)
+                )
 
     def compact_old_data(self):
         """

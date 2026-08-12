@@ -35,10 +35,10 @@ if mediapipe_c_path is not None:
     )
 
 datas = [
-    ("pose_landmarker.task", "."),
-    ("face_landmarker.task", "."),
-    ("fonts/DejaVuSans-Bold.ttf", "fonts/"),
-    ("fonts/arialbd.ttf", "fonts/"),
+    ("shrimp_ripper/models/pose_landmarker.task", "shrimp_ripper/models/"),
+    ("shrimp_ripper/models/face_landmarker.task", "shrimp_ripper/models/"),
+    ("shrimp_ripper/fonts/DejaVuSans-Bold.ttf", "shrimp_ripper/fonts/"),
+    ("shrimp_ripper/fonts/arialbd.ttf", "shrimp_ripper/fonts/"),
     ("shrimp_ripper/gui/icon.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon-512.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon.svg", "shrimp_ripper/gui/"),
