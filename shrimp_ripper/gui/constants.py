@@ -39,8 +39,8 @@ COLORS = {
     "card_accent_top": "#3FCAFF",
 }
 
-FONT_FAMILY = "Inter"
-SECONDARY_FONT = "Space Mono"
+FONT_FAMILY = "Inter, DejaVu Sans, Arial"
+SECONDARY_FONT = "Space Mono, DejaVu Sans Mono, monospace"
 
 DEFAULT_SETTINGS = {
     "enable_sound": True,
@@ -67,15 +67,15 @@ SHRIMP_LOGO = (
 
 GAMIFICATION = {
     "levels": [
-        {"level": 1, "xp": 0, "title": "Plankton Pipsqueak", "emoji": "🦠"},
+        {"level": 1, "xp": 0, "title": "Plankton Pipsqueak", "emoji": "🌱"},
         {"level": 2, "xp": 30, "title": "Microscopic Mud-Dweller", "emoji": "🐚"},
         {"level": 3, "xp": 90, "title": "Lowly Larva", "emoji": "🐛"},
         {"level": 4, "xp": 210, "title": "Standard Shrimp", "emoji": "🦐"},
         {"level": 5, "xp": 450, "title": "Prawn Protagonist", "emoji": "🍤"},
         {"level": 6, "xp": 930, "title": "Jumbo Crustacean", "emoji": "🦞"},
-        {"level": 7, "xp": 1890, "title": "Posture Paladin", "emoji": "🛡️"},
+        {"level": 7, "xp": 1890, "title": "Posture Paladin", "emoji": "⚔️"},
         {"level": 8, "xp": 3810, "title": "Spinal Overlord", "emoji": "👑"},
-        {"level": 9, "xp": 7650, "title": "King of Krill", "emoji": "🤴"},
-        {"level": 10, "xp": 15330, "title": "Supreme Shrimplord", "emoji": "🌌"},
+        {"level": 9, "xp": 7650, "title": "King of Krill", "emoji": "🏆"},
+        {"level": 10, "xp": 15330, "title": "Supreme Shrimplord", "emoji": "⭐"},
     ]
 }

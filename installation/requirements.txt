@@ -2,4 +2,10 @@ opencv-python==4.11.0.86
 customtkinter==5.2.2
 Pillow
 plyer==2.1.0
+pystray==0.19.5
 mediapipe==0.10.21
+# Lets pystray use the AppIndicator/GTK tray backend instead of the legacy
+# Xorg one, which GNOME does not support. Needs libgirepository1.0-dev,
+# libcairo2-dev and pkg-config installed at the OS level to build.
+pygobject==3.50.0; sys_platform == "linux"
+pycairo==1.29.1; sys_platform == "linux"

@@ -3,6 +3,7 @@ Module for interacting with the SQLite database.
 
 """
 
+import json
 import os
 import sqlite3
 import sys
@@ -71,6 +72,14 @@ class Database:
                 CREATE TABLE IF NOT EXISTS user_gamification (
                     xp INTEGER DEFAULT 0,
                     level INTEGER DEFAULT 1
+                )
+            """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    data TEXT NOT NULL
                 )
             """
             )
@@ -160,6 +169,15 @@ class Database:
             )
 
         return cursor.fetchall()
+
+    def get_warnings(self, days=7):
+        """Retrieves recent warnings for timeline visualization."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "SELECT timestamp FROM posture_warnings WHERE timestamp >= datetime('now', ? || ' days') ORDER BY timestamp DESC",
+            (f"-{days}",),
+        )
+        return [row[0] for row in cursor.fetchall()]
 
     def get_stats(self, threshold=60.0):
         """Returns aggregate statistics based on duration."""
@@ -334,6 +352,29 @@ class Database:
         change = recent_avg - prior_avg
         direction = "up" if change > 1 else ("down" if change < -1 else "stable")
         return {"direction": direction, "change_pct": round(change, 1)}
+
+    def save_settings(self, settings: dict):
+        """Persists the full settings dict as JSON, replacing any prior save."""
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO app_settings (id, data) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET data = excluded.data
+                """,
+                (json.dumps(settings),),
+            )
+
+    def load_settings(self) -> dict:
+        """Returns the last persisted settings dict, or {} if none was saved."""
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT data FROM app_settings WHERE id = 1")
+        row = cursor.fetchone()
+        if row is None:
+            return {}
+        try:
+            return json.loads(row[0])
+        except (TypeError, ValueError):
+            return {}
 
     def close(self):
         self.conn.close()

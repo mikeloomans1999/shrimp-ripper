@@ -1,7 +1,10 @@
+import threading
+
 import customtkinter as ctk
 from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY
 from shrimp_ripper.gui.utils import enable_scroll_propagation
 from shrimp_ripper.computer_vision.cv_logic import list_available_cameras
+from shrimp_ripper.sounds import play_posture_tone
 
 
 class SettingsFrame(ctk.CTkScrollableFrame):
@@ -45,13 +48,74 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         )
         bright_container.grid(row=3, column=0, sticky="ew", padx=20, pady=(5, 0))
 
+        auditory_container, self.auditory_switch = self.create_setting_item_button(
+            notif_card,
+            "Auditory Mode (Gentle Tone)",
+            command=self.controller.update_settings,
+            base_var=self.controller.auditory_mode_var,
+        )
+        auditory_container.grid(row=4, column=0, sticky="ew", padx=20, pady=(5, 0))
+
+        volume_frame = ctk.CTkFrame(
+            notif_card, fg_color=COLORS["surface_accent"], corner_radius=10
+        )
+        volume_frame.grid(row=5, column=0, sticky="ew", padx=20, pady=(5, 0))
+        volume_frame.grid_columnconfigure(0, weight=1)
+
+        volume_label_row = ctk.CTkFrame(volume_frame, fg_color="transparent")
+        volume_label_row.grid(row=0, column=0, columnspan=2, sticky="ew", padx=15, pady=(12, 0))
+        volume_label_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            volume_label_row,
+            text="Tone Volume",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="normal"),
+            text_color=COLORS["text_body"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.volume_value_label = ctk.CTkLabel(
+            volume_label_row,
+            text=f"{int(self.controller.settings['auditory_volume'] * 100)}%",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
+            text_color=COLORS["text_body"],
+        )
+        self.volume_value_label.grid(row=0, column=1, sticky="e")
+
+        self.volume_slider = ctk.CTkSlider(
+            volume_frame,
+            button_color=COLORS["accent"],
+            progress_color=COLORS["sidebar_active"],
+            from_=0,
+            to=100,
+            number_of_steps=100,
+            command=self.update_volume_slider,
+        )
+        self.volume_slider.set(self.controller.settings["auditory_volume"] * 100)
+        self.volume_slider.grid(row=1, column=0, columnspan=2, sticky="ew", padx=15, pady=(5, 5))
+        self.volume_slider.bind(
+            "<ButtonRelease-1>", lambda e: self.controller.persist_settings()
+        )
+
+        self.test_sound_button = ctk.CTkButton(
+            volume_frame,
+            text="Test Sound",
+            command=self.play_test_sound,
+            fg_color=COLORS["accent"],
+            hover_color=COLORS["accent_hover"],
+            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+            height=32,
+            corner_radius=10,
+        )
+        self.test_sound_button.grid(row=2, column=0, columnspan=2, sticky="ew", padx=15, pady=(0, 12))
+
         low_annoyance_container, self.low_annoyance_switch = self.create_setting_item_button(
             notif_card,
             "Low Annoyance Mode (Tray Flicker)",
             command=self.controller.update_settings,
             base_var=self.controller.low_annoyance_var,
         )
-        low_annoyance_container.grid(row=4, column=0, sticky="ew", padx=20, pady=(5, 20))
+        low_annoyance_container.grid(row=6, column=0, sticky="ew", padx=20, pady=(5, 20))
 
         # Calibration Section
         calib_card = ctk.CTkFrame(
@@ -105,6 +169,12 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         self.threshold_slider.bind("<MouseWheel>", self._on_threshold_scroll)
         self.threshold_slider.bind("<Button-4>", self._on_threshold_scroll)
         self.threshold_slider.bind("<Button-5>", self._on_threshold_scroll)
+        # Persist once the drag/scroll ends rather than on every intermediate
+        # value while dragging, which would otherwise hit the database dozens
+        # of times per second.
+        self.threshold_slider.bind(
+            "<ButtonRelease-1>", lambda e: self.controller.persist_settings()
+        )
 
         thresh_info_frame = ctk.CTkFrame(thresh_card, fg_color="transparent")
         thresh_info_frame.grid(row=3, column=0, padx=20, pady=(10, 20), sticky="w")
@@ -163,6 +233,9 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         self.grace_slider.bind("<MouseWheel>", self._on_grace_scroll)
         self.grace_slider.bind("<Button-4>", self._on_grace_scroll)
         self.grace_slider.bind("<Button-5>", self._on_grace_scroll)
+        self.grace_slider.bind(
+            "<ButtonRelease-1>", lambda e: self.controller.persist_settings()
+        )
 
         grace_info_frame = ctk.CTkFrame(timing_card, fg_color="transparent")
         grace_info_frame.grid(row=3, column=0, padx=20, pady=(10, 20), sticky="w")
@@ -203,17 +276,12 @@ class SettingsFrame(ctk.CTkScrollableFrame):
 
         self.create_settings_title(camera_card, "Camera Settings", 1)
 
-        available_cameras = list_available_cameras()
-        camera_options = [f"Camera {i}" for i in available_cameras]
-        if not camera_options:
-            camera_options = ["No camera detected"]
-
+        # Probing camera indices with OpenCV is slow (V4L2 can take a second
+        # or more per nonexistent device), so detect them off the main thread
+        # instead of blocking app startup. Show the configured camera as a
+        # placeholder until detection finishes.
         current_cam = f"Camera {self.controller.settings['camera_index']}"
-        if (
-            current_cam not in camera_options
-            and camera_options[0] != "No camera detected"
-        ):
-            current_cam = camera_options[0]
+        camera_options = [current_cam]
 
         self.camera_var = ctk.StringVar(value=current_cam)
 
@@ -245,10 +313,37 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         )
         self.camera_menu.pack(side="right", padx=15)
 
+        threading.Thread(target=self._detect_cameras, daemon=True).start()
+
         # Enable scrolling on all settings items
         enable_scroll_propagation(
-            self, self, ignore_widgets=[self.threshold_slider, self.grace_slider]
+            self,
+            self,
+            ignore_widgets=[
+                self.threshold_slider,
+                self.grace_slider,
+                self.volume_slider,
+            ],
         )
+
+    def _detect_cameras(self):
+        available_cameras = list_available_cameras()
+        self.after(0, self._apply_camera_options, available_cameras)
+
+    def _apply_camera_options(self, available_cameras):
+        camera_options = [f"Camera {i}" for i in available_cameras]
+        if not camera_options:
+            camera_options = ["No camera detected"]
+
+        current_cam = f"Camera {self.controller.settings['camera_index']}"
+        if (
+            current_cam not in camera_options
+            and camera_options[0] != "No camera detected"
+        ):
+            current_cam = camera_options[0]
+
+        self.camera_menu.configure(values=camera_options)
+        self.camera_var.set(current_cam)
 
     def update_camera_setting(self, value):
         if "Camera" in value:
@@ -265,6 +360,8 @@ class SettingsFrame(ctk.CTkScrollableFrame):
                     else:
                         self.controller.analyzer.release()
                         self.controller.analyzer = None
+
+                self.controller.persist_settings()
             except (ValueError, IndexError):
                 pass
 
@@ -308,6 +405,14 @@ class SettingsFrame(ctk.CTkScrollableFrame):
 
         return container, checkbox
 
+    def update_volume_slider(self, value):
+        volume = float(value) / 100
+        self.controller.settings["auditory_volume"] = volume
+        self.volume_value_label.configure(text=f"{int(volume * 100)}%")
+
+    def play_test_sound(self):
+        play_posture_tone(self.controller.settings["auditory_volume"])
+
     def update_threshold_slider(self, value):
         self.threshold_entry.delete(0, "end")
         self.threshold_entry.insert(0, str(int(float(value))))
@@ -322,6 +427,7 @@ class SettingsFrame(ctk.CTkScrollableFrame):
             if 0 <= value <= 100:
                 self.threshold_slider.set(value)
                 self.controller.settings["threshold"] = value
+                self.controller.persist_settings()
         except ValueError:
             pass
 
@@ -339,6 +445,7 @@ class SettingsFrame(ctk.CTkScrollableFrame):
             if 0 <= value <= 120:
                 self.grace_slider.set(value)
                 self.controller.settings["grace_period"] = int(value)
+                self.controller.persist_settings()
         except ValueError:
             pass
 
@@ -354,6 +461,7 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         new_val = max(0, min(100, self.threshold_slider.get() + delta))
         self.threshold_slider.set(new_val)
         self.update_threshold_slider(new_val)
+        self.controller.persist_settings()
         return "break"
 
     def _on_grace_scroll(self, event):
@@ -368,4 +476,5 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         new_val = max(0, min(120, self.grace_slider.get() + delta))
         self.grace_slider.set(new_val)
         self.update_grace_slider(new_val)
+        self.controller.persist_settings()
         return "break"

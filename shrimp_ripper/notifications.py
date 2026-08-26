@@ -19,7 +19,7 @@ def send_notification(title: str, message: str, timeout: int = 10) -> bool:
     if platform.system() == "Linux":
         command = [
             "notify-send",
-            "--app-name=Shrimp Ripper",
+            "--app-name=ShrimpRipper",
             f"--expire-time={max(1, timeout) * 1000}",
             f"--icon={icon_path}",
             title,
@@ -48,7 +48,7 @@ def _send_with_plyer(
         notification.notify(
             title=title,
             message=message,
-            app_name="Shrimp Ripper",
+            app_name="ShrimpRipper",
             app_icon=icon_path,
             timeout=timeout,
         )

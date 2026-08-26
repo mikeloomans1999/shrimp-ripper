@@ -1,5 +1,5 @@
 [tool.poetry]
-name = "Shrimp Ripper"
+name = "shrimp-ripper"
 version = "0.2.0"
 description = "This program will recognise you messing up your neck and give you a warning and a way to track your progress."
 authors = ["Mike Loomans <mikeloomans@protonmail.com>"]
@@ -17,6 +17,10 @@ Pillow = "*"
 plyer= "2.1.0"
 pystray = "0.19.5"
 mediapipe="0.10.32"
+pygobject = {version = "3.50.0", markers = "sys_platform == 'linux'"}
+pycairo = {version = "1.29.1", markers = "sys_platform == 'linux'"}
+sounddevice = ">=0.5,<1.0"
+numpy = "*"
 #pytest= "8.4.1"
 
 python = ">=3.11.4,<3.16"

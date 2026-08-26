@@ -4,19 +4,28 @@ os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"  # Suppress TF logs
 os.environ["GLOG_minloglevel"] = "3"  # Suppress Google logging
 os.environ["OPENCV_LOG_LEVEL"] = "OFF"  # Suppress OpenCV logging
 
+if "GI_TYPELIB_PATH" not in os.environ:
+    _system_typelib = "/usr/lib/x86_64-linux-gnu/girepository-1.0"
+    if os.path.isdir(_system_typelib):
+        os.environ["GI_TYPELIB_PATH"] = _system_typelib
+
+import sys
 import time
 import threading
 from collections import deque
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 import pystray
 from pystray import MenuItem as item
 
 import customtkinter as ctk
 import tkinter as tk
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
 from shrimp_ripper.computer_vision.posture_scoring import (
     ISSUE_LABELS,
+    calculate_reward_volume,
     update_bad_posture_state,
 )
 from shrimp_ripper.database.db_logic import Database
@@ -29,8 +38,9 @@ from shrimp_ripper.gui.frames.feed_frame import FeedFrame
 from shrimp_ripper.gui.frames.settings_frame import SettingsFrame
 from shrimp_ripper.gui.frames.reminders_frame import RemindersFrame
 from shrimp_ripper.gui.sidebar import Sidebar
-from shrimp_ripper.gui.tray_support import supports_legacy_system_tray
+from shrimp_ripper.gui.tray_support import supports_system_tray
 from shrimp_ripper.notifications import send_notification
+from shrimp_ripper.sounds import play_posture_tone
 from shrimp_ripper.utils import get_resource_path
 
 
@@ -38,14 +48,18 @@ class ShrimpRipperApp(ctk.CTk):
     def __init__(self):
         super().__init__(className="ShrimpRipper")
         self.title("Shrimp Ripper")
+        # Set window geometry and constraints
         self.geometry("1100x700")
         self.minsize(900, 620)
         ctk.set_appearance_mode("light")
 
-        self._icon_photo = tk.PhotoImage(
-            file=get_resource_path("shrimp_ripper/gui/icon.png")
-        )
-        self.iconphoto(True, self._icon_photo)
+        try:
+            icon_path = get_resource_path("shrimp_ripper/gui/icon.png")
+            if os.path.exists(icon_path):
+                self._icon_photo = tk.PhotoImage(file=icon_path)
+                self.iconphoto(True, self._icon_photo)
+        except Exception:
+            pass
 
         self.font_family = FONT_FAMILY
         self.configure(fg_color=COLORS["bg"])
@@ -55,6 +69,8 @@ class ShrimpRipperApp(ctk.CTk):
             "enable_sound": True,
             "use_brightness": False,
             "low_annoyance": False,
+            "auditory_mode": False,
+            "auditory_volume": 0.8,
             "threshold": 60.0,
             "grace_period": 30,
             "fps": 5,
@@ -67,6 +83,14 @@ class ShrimpRipperApp(ctk.CTk):
         # Database & Logic
         self.db = Database()
         self.db.compact_old_data()  # Compact old data on startup
+
+        # Restore persisted settings over the defaults above. Only known keys
+        # are applied, so settings removed in a later version are ignored
+        # instead of leaking back in from an old save.
+        saved_settings = self.db.load_settings()
+        for key, value in saved_settings.items():
+            if key in self.settings:
+                self.settings[key] = value
         self.analyzer = None
         self.reminder_manager = ReminderManager()
         self.is_tracking = False
@@ -79,6 +103,10 @@ class ShrimpRipperApp(ctk.CTk):
         self.last_reminder_time = time.time()
         self.is_flickering = False
         self.flicker_phase = False
+        self._last_tone_time = 0.0
+        self._last_reward_tone_time = 0.0
+        self._last_reward_score = None
+        self.session_lowest_score = 100.0
 
         # Face-touch alert state
         self.face_touch_start_time = 0
@@ -90,11 +118,18 @@ class ShrimpRipperApp(ctk.CTk):
         # Calculate maxlen based on fps: 10 seconds * fps
         self.rolling_buffer = deque(maxlen=self.settings["fps"] * 10)
         self.last_db_save_time = time.time()
+        self._current_tk_icon = None
+        self._last_icon_score = -1
+        self._score_popup = None
+        self._loading_label = None
+        self._active_tab = "feed"
+        self._last_dashboard_refresh = 0
 
         # UI Variables for modular frames
         self.sound_var = ctk.BooleanVar(value=self.settings["enable_sound"])
         self.bright_var = ctk.BooleanVar(value=self.settings["use_brightness"])
         self.low_annoyance_var = ctk.BooleanVar(value=self.settings["low_annoyance"])
+        self.auditory_mode_var = ctk.BooleanVar(value=self.settings["auditory_mode"])
         self.video_var = ctk.BooleanVar(value=self.settings["show_video"])
         self.reminder_var = ctk.BooleanVar(value=self.settings["reminders_enabled"])
 
@@ -122,47 +157,148 @@ class ShrimpRipperApp(ctk.CTk):
             side="right", fill="both", expand=True, padx=(10, 10), pady=30
         )
 
+        # Building customtkinter's scrollable frames (dashboard, reminders,
+        # settings) is expensive - each widget added triggers a synchronous
+        # scrollbar redraw. Only the feed frame is needed to show the initial
+        # view; the rest are built lazily on first visit so the window
+        # becomes interactive immediately instead of freezing at startup.
         self.feed_frame = FeedFrame(self.main_frame, self)
-        self.dashboard_frame = DashboardFrame(self.main_frame, self)
-        self.reminders_frame = RemindersFrame(self.main_frame, self)
-        self.settings_frame = SettingsFrame(self.main_frame, self)
-        self.about_frame = AboutFrame(self.main_frame)
+        self.dashboard_frame = None
+        self.reminders_frame = None
+        self.settings_frame = None
+        self.about_frame = None
 
         # Show initial frame
         self.show_feed()
 
+    def _ensure_dashboard_frame(self):
+        if self.dashboard_frame is None:
+            self.dashboard_frame = DashboardFrame(self.main_frame, self)
+        return self.dashboard_frame
+
+    def _ensure_reminders_frame(self):
+        if self.reminders_frame is None:
+            self.reminders_frame = RemindersFrame(self.main_frame, self)
+        return self.reminders_frame
+
+    def _ensure_settings_frame(self):
+        if self.settings_frame is None:
+            self.settings_frame = SettingsFrame(self.main_frame, self)
+        return self.settings_frame
+
+    def _ensure_about_frame(self):
+        if self.about_frame is None:
+            self.about_frame = AboutFrame(self.main_frame)
+        return self.about_frame
+
     def show_feed(self):
         self.hide_all_frames()
+        self._active_tab = "feed"
         self.feed_frame.pack(fill="both", expand=True)
         self.sidebar.set_active_button(self.sidebar.nav_feed)
 
     def show_dashboard(self):
         self.hide_all_frames()
-        self.dashboard_frame.pack(fill="both", expand=True)
+        self._active_tab = "dashboard"
         self.sidebar.set_active_button(self.sidebar.nav_dashboard)
+
+        if self.dashboard_frame is not None:
+            self.dashboard_frame.pack(fill="both", expand=True)
+            # Building the charts is expensive; skip re-drawing them on a
+            # quick tab bounce and only refresh once the data could plausibly
+            # have changed.
+            if time.time() - self._last_dashboard_refresh >= 5:
+                self.dashboard_frame.refresh_dashboard()
+                self._last_dashboard_refresh = time.time()
+            return
+
+        # First visit: building this frame's charts is slow (customtkinter's
+        # widget rendering plus matplotlib canvas setup). Show a placeholder
+        # immediately and defer the build a tick so it actually paints before
+        # the heavy, blocking construction starts - otherwise the window
+        # looks frozen for the whole build instead of showing it's working.
+        self._show_loading_placeholder()
+        self.after(10, self._finish_show_dashboard)
+
+    def _finish_show_dashboard(self):
+        if self._active_tab != "dashboard":
+            return
+        self._ensure_dashboard_frame()
+        self._hide_loading_placeholder()
+        self.dashboard_frame.pack(fill="both", expand=True)
         self.dashboard_frame.refresh_dashboard()
+        self._last_dashboard_refresh = time.time()
 
     def show_reminders(self):
         self.hide_all_frames()
-        self.reminders_frame.pack(fill="both", expand=True)
+        self._active_tab = "reminders"
         self.sidebar.set_active_button(self.sidebar.nav_reminders)
+
+        if self.reminders_frame is not None:
+            self.reminders_frame.pack(fill="both", expand=True)
+            return
+
+        self._show_loading_placeholder()
+        self.after(10, self._finish_show_reminders)
+
+    def _finish_show_reminders(self):
+        if self._active_tab != "reminders":
+            return
+        self._ensure_reminders_frame()
+        self._hide_loading_placeholder()
+        self.reminders_frame.pack(fill="both", expand=True)
 
     def show_settings(self):
         self.hide_all_frames()
-        self.settings_frame.pack(fill="both", expand=True)
+        self._active_tab = "settings"
         self.sidebar.set_active_button(self.sidebar.nav_settings)
+
+        if self.settings_frame is not None:
+            self.settings_frame.pack(fill="both", expand=True)
+            return
+
+        self._show_loading_placeholder()
+        self.after(10, self._finish_show_settings)
+
+    def _finish_show_settings(self):
+        if self._active_tab != "settings":
+            return
+        self._ensure_settings_frame()
+        self._hide_loading_placeholder()
+        self.settings_frame.pack(fill="both", expand=True)
 
     def show_about(self):
         self.hide_all_frames()
+        self._active_tab = "about"
+        self._ensure_about_frame()
         self.about_frame.pack(fill="both", expand=True)
         self.sidebar.set_active_button(self.sidebar.nav_about)
 
+    def _show_loading_placeholder(self):
+        self._loading_label = ctk.CTkLabel(
+            self.main_frame,
+            text="Loading…",
+            font=ctk.CTkFont(family=self.font_family, size=16),
+            text_color=COLORS["text_secondary"],
+        )
+        self._loading_label.pack(fill="both", expand=True)
+
+    def _hide_loading_placeholder(self):
+        if self._loading_label is not None:
+            self._loading_label.destroy()
+            self._loading_label = None
+
     def hide_all_frames(self):
         self.feed_frame.pack_forget()
-        self.dashboard_frame.pack_forget()
-        self.reminders_frame.pack_forget()
-        self.settings_frame.pack_forget()
-        self.about_frame.pack_forget()
+        if self.dashboard_frame is not None:
+            self.dashboard_frame.pack_forget()
+        if self.reminders_frame is not None:
+            self.reminders_frame.pack_forget()
+        if self.settings_frame is not None:
+            self.settings_frame.pack_forget()
+        if self.about_frame is not None:
+            self.about_frame.pack_forget()
+        self._hide_loading_placeholder()
 
     def update_settings(self):
         was_sound_enabled = self.settings.get("enable_sound", False)
@@ -173,6 +309,7 @@ class ShrimpRipperApp(ctk.CTk):
 
         self.settings["use_brightness"] = self.bright_var.get()
         self.settings["low_annoyance"] = self.low_annoyance_var.get()
+        self.settings["auditory_mode"] = self.auditory_mode_var.get()
         self.settings["show_video"] = self.video_var.get()
         self.settings["reminders_enabled"] = self.reminder_var.get()
         # Update rolling buffer size if FPS changed
@@ -181,8 +318,15 @@ class ShrimpRipperApp(ctk.CTk):
             if self.rolling_buffer.maxlen != new_maxlen:
                 self.rolling_buffer = deque(self.rolling_buffer, maxlen=new_maxlen)
 
+        self.persist_settings()
+
+    def persist_settings(self):
+        """Saves the current settings dict so it survives app restarts."""
+        self.db.save_settings(self.settings)
+
     def calibrate_baseline(self, keep_camera_open: bool = False):
         """Calibrate posture and release the camera unless tracking will start."""
+        self._ensure_settings_frame()
         if not self.analyzer:
             self.analyzer = PostureAnalyzer(camera_index=self.settings["camera_index"])
         if self.analyzer:
@@ -247,6 +391,8 @@ class ShrimpRipperApp(ctk.CTk):
                 self.score_buffer = []
                 self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
                 self.last_db_save_time = time.time()
+                self.session_lowest_score = 100.0
+                self._last_reward_score = None
                 self.feed_frame.update_tracking_button(True)
                 self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
                 self.update_video()
@@ -275,6 +421,7 @@ class ShrimpRipperApp(ctk.CTk):
                 status_text="Camera feed not active",
                 text_color=COLORS["text_secondary"],
             )
+            self.update_tray_icon()
 
     def update_video(self):
         if not self.is_tracking or not self.analyzer:
@@ -287,6 +434,9 @@ class ShrimpRipperApp(ctk.CTk):
             if score is not None:
                 self.rolling_buffer.append(score)
                 self.current_score = sum(self.rolling_buffer) / len(self.rolling_buffer)
+                self.session_lowest_score = min(
+                    self.session_lowest_score, self.current_score
+                )
                 self.current_posture_issue = data.get("posture_issue")
                 self.feed_frame.update_score(
                     self.current_score, self.settings["threshold"]
@@ -343,10 +493,53 @@ class ShrimpRipperApp(ctk.CTk):
             if data.get("face_touching"):
                 if self.face_touch_start_time == 0:
                     self.face_touch_start_time = time.time()
+                    # A fresh touch should never be swallowed by the cooldown
+                    # left over from an earlier, separate touch.
+                    self.last_face_touch_notification_time = 0
                 if time.time() - self.face_touch_start_time >= self.face_touch_grace:
                     self.notify_face_touch(data.get("face_touch_hand"))
             else:
                 self.face_touch_start_time = 0
+
+            if self.auditory_mode_var.get() and score is not None:
+                base_volume = self.settings.get("auditory_volume", 0.8)
+                played_reward = False
+
+                # Reward tone: whenever the score climbs back up from a dip,
+                # rewarding the user for improving. Quiet right after
+                # climbing out of a deep dip, swelling louder as the score
+                # closes back in on baseline. Gated on an actual bad-posture
+                # dip this session (not just normal score jitter) and a
+                # meaningful uptick, otherwise ordinary rolling-average noise
+                # around a decent score triggers it on almost every frame.
+                if (
+                    self._last_reward_score is not None
+                    and self.current_score - self._last_reward_score >= 1.0
+                    and self.session_lowest_score < self.settings["threshold"]
+                    and time.time() - self._last_reward_tone_time >= 2.0
+                ):
+                    reward_volume = calculate_reward_volume(
+                        self.current_score,
+                        self.session_lowest_score,
+                        max_volume=base_volume,
+                    )
+                    if reward_volume > 0:
+                        self._last_reward_tone_time = time.time()
+                        play_posture_tone(reward_volume)
+                        played_reward = True
+
+                self._last_reward_score = self.current_score
+
+                # Alert tone: gentle tone as soon as posture goes bad, no wait
+                # for the notification grace period. Skipped this frame if a
+                # reward tone already played, so the two don't overlap.
+                if (
+                    not played_reward
+                    and self.posture_is_bad
+                    and time.time() - self._last_tone_time >= 2.0
+                ):
+                    self._last_tone_time = time.time()
+                    play_posture_tone(base_volume)
 
             # Determine if we should be flickering (Low Annoyance Mode)
             should_flicker = False
@@ -446,7 +639,7 @@ class ShrimpRipperApp(ctk.CTk):
                 self.last_reminder_time = current_time
 
         # Update RemindersFrame countdown if it's the current frame
-        if hasattr(self, "reminders_frame") and self.reminders_frame.winfo_manager():
+        if self.reminders_frame is not None and self.reminders_frame.winfo_manager():
             self.reminders_frame.update_countdown()
 
         # Check every 1 second for smoother countdown
@@ -466,14 +659,15 @@ class ShrimpRipperApp(ctk.CTk):
 
     def setup_tray(self):
         """Initializes the system tray icon with a context menu."""
-        if not supports_legacy_system_tray():
+        if not supports_system_tray(pystray.Icon.__module__):
             return
 
         self.tray_menu = pystray.Menu(
             item("Shrimp Ripper Overview", self.show_overview_from_tray),
+            item("Show Score Graph", self.show_score_graph_from_tray, default=True),
             pystray.Menu.SEPARATOR,
             item(self.get_tracking_text, self.toggle_tracking_from_tray),
-            item("Open App", self.show_app_from_tray, default=True),
+            item("Open App", self.show_app_from_tray),
             pystray.Menu.SEPARATOR,
             item("Quit", self.quit_from_tray),
         )
@@ -482,7 +676,7 @@ class ShrimpRipperApp(ctk.CTk):
         image = self.create_tray_icon_image(100)
         # Use a more standard name and title for better compatibility
         self.tray_icon = pystray.Icon(
-            "shrimp_ripper", image, title="Shrimp Ripper", menu=self.tray_menu
+            "ShrimpRipper", image, title="Shrimp Ripper", menu=self.tray_menu
         )
 
         # Run tray icon in a separate thread
@@ -503,6 +697,10 @@ class ShrimpRipperApp(ctk.CTk):
     def show_overview_from_tray(self, icon, item):
         """Thread-safe call to show overview from tray."""
         self.after(0, self.display_overview_notification)
+
+    def show_score_graph_from_tray(self, icon, item):
+        """Thread-safe call to show the score graph popup from tray."""
+        self.after(0, self.show_score_graph_popup)
 
     def quit_from_tray(self, icon, item):
         """Thread-safe call to quit from tray menu."""
@@ -526,6 +724,75 @@ class ShrimpRipperApp(ctk.CTk):
             "- Click Open App to see your dashboard."
         )
         send_notification("Shrimp Ripper Overview", msg, timeout=8)
+
+    def show_score_graph_popup(self):
+        """Opens (or refreshes/refocuses) a small popup graphing recent scores."""
+        if self._score_popup is not None and self._score_popup.winfo_exists():
+            self._refresh_score_popup()
+            self._score_popup.deiconify()
+            self._score_popup.lift()
+            self._score_popup.focus_force()
+            return
+
+        popup = ctk.CTkToplevel(self)
+        popup.title("Shrimp Ripper — Score")
+        popup.geometry("360x240")
+        popup.resizable(False, False)
+        popup.configure(fg_color=COLORS["bg"])
+        popup.attributes("-topmost", True)
+        popup.protocol("WM_DELETE_WINDOW", popup.destroy)
+        self._score_popup = popup
+
+        fig = Figure(figsize=(3.4, 1.9), dpi=100, facecolor=COLORS["bg"])
+        ax = fig.add_subplot(111)
+        canvas = FigureCanvasTkAgg(fig, master=popup)
+        canvas.get_tk_widget().pack(fill="both", expand=True, padx=8, pady=8)
+        self._score_popup_fig = fig
+        self._score_popup_ax = ax
+        self._score_popup_canvas = canvas
+
+        self._refresh_score_popup()
+
+    def _refresh_score_popup(self):
+        ax = self._score_popup_ax
+        ax.clear()
+
+        scores = self.db.get_scores(limit=30, interval="minute")
+        scores.reverse()
+        values = [row[1] for row in scores]
+
+        if values:
+            ax.plot(values, color=COLORS["accent"], linewidth=2)
+            ax.fill_between(
+                range(len(values)), values, color=COLORS["accent"], alpha=0.15
+            )
+            ax.axhline(
+                self.settings["threshold"],
+                color=COLORS["danger_text"],
+                linestyle="--",
+                linewidth=1,
+            )
+        else:
+            ax.text(
+                0.5,
+                0.5,
+                "No data yet",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+                color=COLORS["text_secondary"],
+            )
+
+        ax.set_ylim(0, 100)
+        ax.set_xticks([])
+        ax.set_facecolor(COLORS["card_bg"])
+        ax.set_title(
+            f"Current score: {int(self.current_score)}%",
+            fontsize=10,
+            color=COLORS["text_body"],
+        )
+        self._score_popup_fig.tight_layout()
+        self._score_popup_canvas.draw()
 
     def create_tray_icon_image(self, score, highlight=False):
         """Generates a dynamic icon image with the current score and a circle diagram."""
@@ -567,19 +834,17 @@ class ShrimpRipperApp(ctk.CTk):
         # Load a font
         try:
             font_path = get_resource_path("shrimp_ripper/fonts/DejaVuSans-Bold.ttf")
-            font = ImageFont.truetype(font_path, 28)
+            font = ImageFont.truetype(font_path, 22)
         except Exception:
             try:
                 font_path = get_resource_path("shrimp_ripper/fonts/arialbd.ttf")
-                font = ImageFont.truetype(font_path, 28)
+                font = ImageFont.truetype(font_path, 22)
             except Exception:
                 font = ImageFont.load_default()
 
         # Draw score text
-        text = str(int(score))
-        # Use textbbox for accurate text measurement, falling back to older method if necessary
-        # The LSP error "Cannot access attribute "textsize" for class "ImageDraw"" suggests
-        # textsize is deprecated or removed. Rely on textbbox.
+        text = f"{int(score)}%"
+        # Use textbbox for accurate text measurement
         bbox = dc.textbbox((0, 0), text, font=font)
         w = bbox[2] - bbox[0]
         h = bbox[3] - bbox[1]
@@ -589,16 +854,37 @@ class ShrimpRipperApp(ctk.CTk):
         return image
 
     def update_tray_icon(self):
-        """Updates the tray icon image with the current score."""
-        if self.tray_icon:
-            if self.is_flickering:
-                self.flicker_phase = not self.flicker_phase
-                self.tray_icon.icon = self.create_tray_icon_image(
-                    self.current_score, highlight=self.flicker_phase
-                )
+        """Updates the tray icon and taskbar icon with the current score."""
+        score_int = int(self.current_score)
+        score_text = f"{score_int}%"
+        
+        # Only update if the score changed or if we are flickering
+        if self._last_icon_score != score_int or self.is_flickering:
+            self._last_icon_score = score_int
+            
+            if self.tray_icon:
+                if self.is_flickering:
+                    self.flicker_phase = not self.flicker_phase
+                    icon_img = self.create_tray_icon_image(
+                        self.current_score, highlight=self.flicker_phase
+                    )
+                else:
+                    self.flicker_phase = False
+                    icon_img = self.create_tray_icon_image(self.current_score)
+                
+                self.tray_icon.title = f"Shrimp Ripper: {score_text}"
+                self.tray_icon.icon = icon_img
             else:
-                self.flicker_phase = False
-                self.tray_icon.icon = self.create_tray_icon_image(self.current_score)
+                icon_img = self.create_tray_icon_image(self.current_score)
+            
+            # Also update window icon (taskbar)
+            try:
+                self._current_tk_icon = ImageTk.PhotoImage(icon_img)
+                self.iconphoto(True, self._current_tk_icon)
+                # Update window title to show percentage too
+                self.title(f"Shrimp Ripper ({score_text})")
+            except Exception:
+                pass
 
     def toggle_window(self):
         """Toggles the main window visibility."""

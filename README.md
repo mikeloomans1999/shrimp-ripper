@@ -79,7 +79,7 @@ To package Shrimp Ripper into a standalone executable:
    pyinstaller --clean --noconfirm main.spec
    ```
 
-   Launch the resulting binary at `dist/Shrimp Ripper/Shrimp Ripper`. Do not use
+   Launch the resulting binary at `dist/ShrimpRipper/ShrimpRipper`. Do not use
    `dist/main`; that artifact is produced when PyInstaller bypasses the spec
    file and therefore misses Shrimp Ripper's bundled models, icon, and metadata.
 3. **Output**: The executable will be generated in the `dist/` folder.

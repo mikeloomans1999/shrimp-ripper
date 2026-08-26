@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import time
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -160,12 +160,13 @@ class PostureAnalyzer:
         self.rest_fps = 0.2  # Check every 5 seconds when resting
         self.baseline_look_down_angle = 0.0
         self.baseline_craning_angle = 0.0
-        self.smoothed_metrics: Optional[PostureMetrics] = None
+        self.smoothed_metrics = None
         self.last_calibration_error = ""
         self.baseline_chin_metric: Optional[float] = None
         self.smoothed_chin_metric: Optional[float] = None
         self.cached_chin_metric: Optional[float] = None
         self.last_face_detection_time = 0.0
+        self.last_detection_time = time.time()
 
     def set_fps(self, fps):
         self.fps = fps
@@ -173,39 +174,81 @@ class PostureAnalyzer:
 
     def _get_metrics(self, frame):
         _load_mediapipe_core()
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        # Handle non-square images by padding to square to avoid MediaPipe
+        # projection warnings and potential detection failures on some platforms.
+        h, w = frame.shape[:2]
+        if h != w:
+            size = max(h, w)
+            pad_h = (size - h) // 2
+            pad_w = (size - w) // 2
+            input_frame = cv2.copyMakeBorder(
+                frame,
+                pad_h,
+                size - h - pad_h,
+                pad_w,
+                size - w - pad_w,
+                cv2.BORDER_CONSTANT,
+                value=[0, 0, 0],
+            )
+        else:
+            size = h
+            pad_h = pad_w = 0
+            input_frame = frame
+
+        rgb_frame = cv2.cvtColor(input_frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
         detection_result = self.detector.detect(mp_image)
 
         if not detection_result.pose_landmarks:
             return None, None
 
+        # Transform landmarks back to original image coordinates
         landmarks = detection_result.pose_landmarks[0]
+        adjusted_landmarks = []
+        for lm in landmarks:
+            # Normalized coordinates in square image -> original image coordinates
+            new_x = (lm.x * size - pad_w) / w
+            new_y = (lm.y * size - pad_h) / h
+            # We create a simple object with the same attributes as NormalizedLandmark
+            # to avoid complex imports, as PoseLandmarkerResult expects an object with these.
+            # MediaPipe's detect() returns objects that are compatible with this structure.
+            adjusted_lm = type(
+                "AdjustedLandmark",
+                (),
+                {
+                    "x": new_x,
+                    "y": new_y,
+                    "z": lm.z,  # z-scale is relative to square width, which is fine
+                    "visibility": lm.visibility,
+                    "presence": lm.presence,
+                },
+            )()
+            adjusted_landmarks.append(adjusted_lm)
 
-        # Landmark indices (from MediaPipe Pose):
-        # 0: Nose
-        # 2: Left eye
-        # 5: Right eye
-        # 11: Left shoulder
-        # 12: Right shoulder
-        nose = landmarks[0]
-        left_eye = landmarks[2]
-        right_eye = landmarks[5]
-        left_shoulder = landmarks[11]
-        right_shoulder = landmarks[12]
+        landmarks = adjusted_landmarks
+        # Also update the result object for drawing functions
+        detection_result.pose_landmarks[0] = adjusted_landmarks
+
+        nose = adjusted_landmarks[0]
+        left_eye = adjusted_landmarks[2]
+        right_eye = adjusted_landmarks[5]
+        left_shoulder = adjusted_landmarks[11]
+        right_shoulder = adjusted_landmarks[12]
 
         # Check if eyes and nose are detected with sufficient confidence
+        # Reduced thresholds (from 0.7/0.6 to 0.5) to be less restrictive
         if (
-            left_eye.presence < 0.7
-            or right_eye.presence < 0.7
-            or nose.presence < 0.7
-            or left_eye.visibility < 0.7
-            or right_eye.visibility < 0.7
-            or nose.visibility < 0.7
-            or left_shoulder.presence < 0.6
-            or right_shoulder.presence < 0.6
-            or left_shoulder.visibility < 0.6
-            or right_shoulder.visibility < 0.6
+            landmarks[2].presence < 0.5
+            or landmarks[5].presence < 0.5
+            or landmarks[0].presence < 0.5
+            or landmarks[2].visibility < 0.5
+            or landmarks[5].visibility < 0.5
+            or landmarks[0].visibility < 0.5
+            or landmarks[11].presence < 0.4
+            or landmarks[12].presence < 0.4
+            or landmarks[11].visibility < 0.4
+            or landmarks[12].visibility < 0.4
         ):
             return None, detection_result
 
@@ -262,7 +305,28 @@ class PostureAnalyzer:
             return self.cached_chin_metric
 
         self.last_face_detection_time = current_time
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        # Handle non-square images by padding to square for consistency with pose detection
+        h, w = frame.shape[:2]
+        if h != w:
+            size = max(h, w)
+            pad_h = (size - h) // 2
+            pad_w = (size - w) // 2
+            input_frame = cv2.copyMakeBorder(
+                frame,
+                pad_h,
+                size - h - pad_h,
+                pad_w,
+                size - w - pad_w,
+                cv2.BORDER_CONSTANT,
+                value=[0, 0, 0],
+            )
+        else:
+            size = h
+            pad_h = pad_w = 0
+            input_frame = frame
+
+        rgb_frame = cv2.cvtColor(input_frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
         try:
             face_result = self.face_detector.detect(mp_image)
@@ -282,12 +346,16 @@ class PostureAnalyzer:
             self.cached_chin_metric = None
             return None
 
+        chin = face_landmarks[CHIN_LANDMARK_INDEX]
+        # Transform chin landmark back to original image coordinates
+        chin_y_orig = (chin.y * size - pad_h) / h
+
         pose_landmarks = pose_result.pose_landmarks[0]
         left_shoulder = pose_landmarks[11]
         right_shoulder = pose_landmarks[12]
-        chin = face_landmarks[CHIN_LANDMARK_INDEX]
+
         self.cached_chin_metric = calculate_normalized_chin_metric(
-            chin.y,
+            chin_y_orig,
             (left_shoulder.x, left_shoulder.y),
             (right_shoulder.x, right_shoulder.y),
         )
@@ -389,6 +457,7 @@ class PostureAnalyzer:
         }
 
         if metrics and result:
+            self.last_detection_time = time.time()
             self.in_rest_mode = False
             data["in_rest_mode"] = False
             self.smoothed_metrics = smooth_metrics(self.smoothed_metrics, metrics)
@@ -481,10 +550,18 @@ class PostureAnalyzer:
             data["component_scores"] = component_scores
             data["posture_issue"] = posture_issue
         else:
-            self.in_rest_mode = True
-            self.smoothed_metrics = None
-            self.smoothed_chin_metric = None
-            data["in_rest_mode"] = True
+            # Only switch to rest mode if it's been a while since last detection (10 seconds)
+            if not self.in_rest_mode and current_time - self.last_detection_time > 10:
+                self.in_rest_mode = True
+
+            if self.in_rest_mode:
+                self.smoothed_metrics = None
+                self.smoothed_chin_metric = None
+            data["in_rest_mode"] = self.in_rest_mode
+
+            # Still try to draw landmarks if we have a result (but maybe not enough for metrics)
+            if draw_landmarks and result:
+                frame = self.draw_landmarks_on_image(frame, result)
 
         return frame, data
 

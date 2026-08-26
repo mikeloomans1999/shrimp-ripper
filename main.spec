@@ -18,6 +18,13 @@ hidden_imports = [
     "plyer",
     "pystray",
     "pystray._xorg",
+    "pystray._appindicator",
+    "pystray._util.gtk",
+    "gi",
+    "gi.repository.GLib",
+    "gi.repository.GObject",
+    "gi.repository.Gtk",
+    "gi.repository.AyatanaAppIndicator3",
     "mediapipe.tasks.python.vision",
 ]
 
@@ -39,6 +46,7 @@ datas = [
     ("shrimp_ripper/models/face_landmarker.task", "shrimp_ripper/models/"),
     ("shrimp_ripper/fonts/DejaVuSans-Bold.ttf", "shrimp_ripper/fonts/"),
     ("shrimp_ripper/fonts/arialbd.ttf", "shrimp_ripper/fonts/"),
+    ("shrimp_ripper/audio/posture_tone.wav", "shrimp_ripper/audio/"),
     ("shrimp_ripper/gui/icon.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon-512.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon.svg", "shrimp_ripper/gui/"),
@@ -88,7 +96,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Shrimp Ripper",
+    name="ShrimpRipper",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -109,5 +117,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Shrimp Ripper",
+    name="ShrimpRipper",
 )

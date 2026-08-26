@@ -130,3 +130,24 @@ def update_bad_posture_state(
     if was_bad:
         return score < min(100.0, threshold + recovery_margin)
     return score < threshold
+
+
+def calculate_reward_volume(
+    current_score: float,
+    lowest_score: float,
+    baseline: float = 100.0,
+    max_volume: float = 1.0,
+) -> float:
+    """Scale a reward tone's volume by how much of a dip has been recovered.
+
+    Quietest right after climbing out of a dip, swelling louder as the score
+    closes in on ``baseline`` (fully recovered), and always silent if the
+    score never actually dipped below baseline.
+    """
+    recoverable_range = baseline - lowest_score
+    if recoverable_range <= 0:
+        return 0.0
+
+    fraction = (current_score - lowest_score) / recoverable_range
+    fraction = max(0.0, min(1.0, fraction))
+    return fraction * max_volume

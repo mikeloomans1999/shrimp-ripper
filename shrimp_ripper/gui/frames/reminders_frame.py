@@ -82,6 +82,9 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         self.interval_slider.bind("<MouseWheel>", self._on_interval_scroll)
         self.interval_slider.bind("<Button-4>", self._on_interval_scroll)
         self.interval_slider.bind("<Button-5>", self._on_interval_scroll)
+        self.interval_slider.bind(
+            "<ButtonRelease-1>", lambda e: self.controller.persist_settings()
+        )
 
         interval_info_frame = ctk.CTkFrame(control_card, fg_color="transparent")
         interval_info_frame.grid(row=4, column=0, padx=20, pady=(10, 20), sticky="w")
@@ -249,6 +252,7 @@ class RemindersFrame(ctk.CTkScrollableFrame):
             if 5 <= value <= 120:
                 self.interval_slider.set(value)
                 self.controller.settings["reminder_interval"] = int(value)
+                self.controller.persist_settings()
         except ValueError:
             pass
 
@@ -263,6 +267,7 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         new_val = max(5, min(120, self.interval_slider.get() + delta))
         self.interval_slider.set(new_val)
         self.update_interval_slider(new_val)
+        self.controller.persist_settings()
         return "break"
 
     def update_countdown(self):

@@ -270,8 +270,8 @@ class DashboardFrame(ctk.CTkScrollableFrame):
 
         self.shrimp_emoji_label = ctk.CTkLabel(
             header,
-            text="🦠",
-            font=ctk.CTkFont(size=32),
+            text="🌱",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=32),
         )
         self.shrimp_emoji_label.pack(side="right")
 
@@ -678,6 +678,7 @@ class DashboardFrame(ctk.CTkScrollableFrame):
     def _refresh_time_graph(self):
         interval = self.interval_var.get()
         scores = self.controller.db.get_scores(interval=interval)
+        warnings = self.controller.db.get_warnings()
         self.time_ax.clear()
 
         self.time_annot = self.time_ax.annotate(
@@ -732,6 +733,23 @@ class DashboardFrame(ctk.CTkScrollableFrame):
 
         for bar, val in zip(bars, scores_vals):
             bar.set_color(self._get_score_color(val))
+
+        # Plot warnings as red markers on the timeline
+        if warnings and interval == "minute":
+            warning_times = [mdates.datestr2num(w) for w in warnings]
+            # Filter warnings to match the time range of scores
+            min_t, max_t = min(times), max(times)
+            relevant_warnings = [wt for wt in warning_times if min_t <= wt <= max_t]
+            if relevant_warnings:
+                self.time_ax.scatter(
+                    relevant_warnings,
+                    [105] * len(relevant_warnings),
+                    color=COLORS["score_poor"],
+                    s=20,
+                    marker="v",
+                    label="Slouch Alert",
+                    zorder=5,
+                )
 
         self._style_time_axis(interval, times)
         self.time_canvas.draw()

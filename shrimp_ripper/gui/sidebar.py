@@ -1,5 +1,5 @@
 import customtkinter as ctk
-from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY, SHRIMP_LOGO
+from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY, SECONDARY_FONT, SHRIMP_LOGO
 from shrimp_ripper.gui.utils import enable_scroll_propagation
 
 
@@ -34,7 +34,7 @@ class Sidebar(ctk.CTkFrame):
         self.logo_label = ctk.CTkLabel(
             self.logo_frame,
             text=SHRIMP_LOGO,
-            font=ctk.CTkFont(family="monospace", size=12),
+            font=ctk.CTkFont(family=SECONDARY_FONT, size=12),
             text_color="#FFFFFF",
             justify="left",
         )
