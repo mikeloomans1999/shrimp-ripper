@@ -370,6 +370,12 @@ class PostureAnalyzer:
         for _ in range(CALIBRATION_MAX_FRAMES):
             ret, frame = self.cap.read()
             if not ret:
+                # Freshly opened cameras often need a moment before they
+                # deliver frames (driver/buffer warm-up). Without pacing this,
+                # a camera that isn't ready yet burns through the whole frame
+                # budget in milliseconds and calibration fails outright on
+                # the very first "Start Tracking" click.
+                time.sleep(0.05)
                 continue
             metrics, pose_result = self._get_metrics(frame)
             if metrics is not None:

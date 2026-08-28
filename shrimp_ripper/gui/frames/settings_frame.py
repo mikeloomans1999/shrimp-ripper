@@ -388,22 +388,23 @@ class SettingsFrame(ctk.CTkScrollableFrame):
         )
         label.pack(side="left", padx=15, pady=12, fill=None, expand=True)
 
-        checkbox = ctk.CTkCheckBox(
+        switch = ctk.CTkSwitch(
             container,
-            text=" ",
+            text="",
             command=command,
             variable=base_var,
             onvalue=True,
             offvalue=False,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            corner_radius=6,
-            width=24,
-            height=24,
+            fg_color="#FFFFFF",
+            progress_color=COLORS["accent"],
+            border_width=1,
+            border_color=COLORS["border"],
+            button_hover_color=COLORS["accent_hover"],
+            width=44,
         )
-        checkbox.pack(side="right", padx=15)
+        switch.pack(side="right", padx=15)
 
-        return container, checkbox
+        return container, switch
 
     def update_volume_slider(self, value):
         volume = float(value) / 100

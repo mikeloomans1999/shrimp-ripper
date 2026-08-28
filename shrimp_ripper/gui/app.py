@@ -9,6 +9,7 @@ if "GI_TYPELIB_PATH" not in os.environ:
     if os.path.isdir(_system_typelib):
         os.environ["GI_TYPELIB_PATH"] = _system_typelib
 
+import logging
 import sys
 import time
 import threading
@@ -21,6 +22,18 @@ import customtkinter as ctk
 import tkinter as tk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+# customtkinter draws rounded corners, circles, and checkmarks on Linux by
+# rendering text through a bundled custom font that it installs by copying
+# into ~/.fonts at import time. Tk's own font lookup doesn't reliably pick
+# that font up in every environment (fontconfig sees it, Tk doesn't), and
+# when it fails every one of those shapes silently falls back to Tk's
+# built-in 'fixed' bitmap font instead - which is how a checkmark ends up
+# rendering as a literal letter. Polygon-based drawing (what customtkinter
+# already uses on macOS) draws real vector shapes instead, so it has no
+# dependency on that font being resolvable at all.
+if not sys.platform.startswith("win"):
+    ctk.DrawEngine.preferred_drawing_method = "polygon_shapes"
 
 from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
 from shrimp_ripper.computer_vision.posture_scoring import (
@@ -42,6 +55,8 @@ from shrimp_ripper.gui.tray_support import supports_system_tray
 from shrimp_ripper.notifications import send_notification
 from shrimp_ripper.sounds import play_posture_tone
 from shrimp_ripper.utils import get_resource_path
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ShrimpRipperApp(ctk.CTk):
@@ -124,6 +139,10 @@ class ShrimpRipperApp(ctk.CTk):
         self._loading_label = None
         self._active_tab = "feed"
         self._last_dashboard_refresh = 0
+        self._calibration_animation_job = None
+        self._calibration_animation_frame = 0
+        self._calibrating = False
+        self._spinner_frames = None
 
         # UI Variables for modular frames
         self.sound_var = ctk.BooleanVar(value=self.settings["enable_sound"])
@@ -324,55 +343,82 @@ class ShrimpRipperApp(ctk.CTk):
         """Saves the current settings dict so it survives app restarts."""
         self.db.save_settings(self.settings)
 
-    def calibrate_baseline(self, keep_camera_open: bool = False):
-        """Calibrate posture and release the camera unless tracking will start."""
-        self._ensure_settings_frame()
-        if not self.analyzer:
-            self.analyzer = PostureAnalyzer(camera_index=self.settings["camera_index"])
-        if self.analyzer:
-            # Disable button during calibration
+    def calibrate_baseline(self, keep_camera_open: bool = False, on_complete=None):
+        """Calibrate posture in a background thread so the UI stays responsive.
+
+        Opening the camera and loading the posture model can take a few
+        seconds; running it off the main thread keeps the window (and any
+        loading animation) responsive instead of freezing until it's done.
+
+        on_complete, if given, is called on the main thread once calibration
+        finishes, success or failure.
+        """
+        if self._calibrating:
+            # Calibration no longer blocks the UI, so guard against a second
+            # calibration (e.g. via the Settings button) overlapping with one
+            # already running in the background and racing over the camera.
+            # Still call on_complete so a caller waiting on it (e.g. the
+            # tracking-start animation) doesn't get stuck forever.
+            if on_complete:
+                on_complete()
+            return
+        self._calibrating = True
+
+        if self.settings_frame is not None:
             self.settings_frame.calibrate_button.configure(
                 state="disabled", text="Calibrating..."
             )
-            self.update()
 
-            calibrating_analyzer = self.analyzer
-            result, self.analyzer = calibrate_and_manage_camera(
-                calibrating_analyzer, keep_camera_open
+        existing_analyzer = self.analyzer
+        camera_index = self.settings["camera_index"]
+
+        def worker():
+            analyzer = existing_analyzer
+            result, retained_analyzer = None, None
+            try:
+                if not analyzer:
+                    analyzer = PostureAnalyzer(camera_index=camera_index)
+                result, retained_analyzer = calibrate_and_manage_camera(
+                    analyzer, keep_camera_open
+                )
+            except Exception:
+                # An unexpected camera/model failure here must still reach
+                # the main thread - otherwise the UI (button, animation)
+                # waiting on on_complete would be stuck disabled forever.
+                LOGGER.exception("Calibration failed unexpectedly")
+            self.after(
+                0,
+                lambda: self._finish_calibrate_baseline(
+                    analyzer, result, retained_analyzer, on_complete
+                ),
             )
 
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_calibrate_baseline(
+        self, calibrating_analyzer, result, retained_analyzer, on_complete
+    ):
+        self._calibrating = False
+        self.analyzer = retained_analyzer
+
+        if self.settings_frame is not None:
             if result:
-                # Update settings and UI
                 self.settings_frame.calibrate_button.configure(
                     state="normal",
                     text="Calibrate ideal posture",
                     fg_color=COLORS["success"],
                 )
-                self.after(
-                    2000,
-                    lambda: self.settings_frame.calibrate_button.configure(
-                        fg_color=COLORS["accent"]
-                    ),
-                )
             else:
-                error = calibrating_analyzer.last_calibration_error
+                error = (
+                    calibrating_analyzer.last_calibration_error
+                    if calibrating_analyzer is not None
+                    else ""
+                )
                 self.settings_frame.calibrate_button.configure(
                     state="normal",
                     text=error or "Calibration failed - Try Again",
                     fg_color=COLORS["danger"],
                 )
-                self.after(
-                    2000,
-                    lambda: self.settings_frame.calibrate_button.configure(
-                        fg_color=COLORS["accent"]
-                    ),
-                )
-        else:
-            self.settings_frame.calibrate_button.configure(
-                state="normal",
-                text="Camera Not Available",
-                fg_color=COLORS["danger"],
-            )
             self.after(
                 2000,
                 lambda: self.settings_frame.calibrate_button.configure(
@@ -380,28 +426,49 @@ class ShrimpRipperApp(ctk.CTk):
                 ),
             )
 
+        if on_complete:
+            on_complete()
+
+    def _load_spinner_frames(self):
+        """Loads (and caches) the rotating shrimp spinner shown while
+        starting tracking, one frame per 30 degrees of rotation."""
+        if self._spinner_frames is None:
+            frames = []
+            for i in range(12):
+                path = get_resource_path(f"shrimp_ripper/gui/icons/spinner/frame_{i}.png")
+                image = Image.open(path)
+                frames.append(
+                    ctk.CTkImage(light_image=image, dark_image=image, size=(80, 80))
+                )
+            self._spinner_frames = frames
+        return self._spinner_frames
+
+    def _start_calibration_animation(self):
+        self._calibration_animation_frame = 0
+        self._tick_calibration_animation()
+
+    def _tick_calibration_animation(self):
+        frames = self._load_spinner_frames()
+        frame = frames[self._calibration_animation_frame % len(frames)]
+        self._calibration_animation_frame += 1
+        self.feed_frame.show_loading_image(frame)
+        self._calibration_animation_job = self.after(
+            80, self._tick_calibration_animation
+        )
+
+    def _stop_calibration_animation(self):
+        if self._calibration_animation_job is not None:
+            self.after_cancel(self._calibration_animation_job)
+            self._calibration_animation_job = None
+
     def toggle_tracking(self):
         if not self.is_tracking:
-            # Auto-calibrate when starting
-            self.calibrate_baseline(keep_camera_open=True)
-
-            if self.analyzer:
-                self.analyzer.set_fps(self.settings["fps"])
-                self.is_tracking = True
-                self.score_buffer = []
-                self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
-                self.last_db_save_time = time.time()
-                self.session_lowest_score = 100.0
-                self._last_reward_score = None
-                self.feed_frame.update_tracking_button(True)
-                self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
-                self.update_video()
-            else:
-                self.feed_frame.update_status(
-                    "Failed to start tracking: Camera not available",
-                    COLORS["danger_text"],
-                )
-                self.feed_frame.update_tracking_button(False)
+            self.feed_frame.track_button.configure(state="disabled", text="Starting...")
+            self.feed_frame.update_status("Starting camera...", COLORS["text_secondary"])
+            self._start_calibration_animation()
+            self.calibrate_baseline(
+                keep_camera_open=True, on_complete=self._finish_start_tracking
+            )
         else:
             self.is_tracking = False
             self.posture_is_bad = False
@@ -422,6 +489,38 @@ class ShrimpRipperApp(ctk.CTk):
                 text_color=COLORS["text_secondary"],
             )
             self.update_tray_icon()
+
+    def _finish_start_tracking(self):
+        self._stop_calibration_animation()
+        self.feed_frame.track_button.configure(state="normal")
+        # Clear the spinner immediately rather than leaving it on screen
+        # until update_video()'s first tick replaces it - that tick can
+        # come back empty (camera not ready yet) and leave it frozen there.
+        self.feed_frame.update_video_feed(
+            status_text="Tracking Active", text_color=COLORS["text_secondary"]
+        )
+
+        if self.analyzer:
+            self.analyzer.set_fps(self.settings["fps"])
+            self.is_tracking = True
+            self.score_buffer = []
+            self.rolling_buffer = deque(maxlen=self.settings["fps"] * 5)
+            self.last_db_save_time = time.time()
+            self.session_lowest_score = 100.0
+            self._last_reward_score = None
+            self.feed_frame.update_tracking_button(True)
+            self.feed_frame.update_status("Tracking Active", COLORS["success_text"])
+            self.update_video()
+        else:
+            self.feed_frame.update_video_feed(
+                status_text="Camera feed not active",
+                text_color=COLORS["text_secondary"],
+            )
+            self.feed_frame.update_status(
+                "Failed to start tracking: Camera not available",
+                COLORS["danger_text"],
+            )
+            self.feed_frame.update_tracking_button(False)
 
     def update_video(self):
         if not self.is_tracking or not self.analyzer:
@@ -541,13 +640,14 @@ class ShrimpRipperApp(ctk.CTk):
                     self._last_tone_time = time.time()
                     play_posture_tone(base_volume)
 
-            # Determine if we should be flickering (Low Annoyance Mode)
+            # Determine if we should be flickering (Low Annoyance Mode). This
+            # is the visual stand-in for the desktop notification that
+            # low-annoyance mode suppresses, so - like the auditory tone -
+            # it shouldn't sit behind the same long notification grace
+            # period; it should flicker as soon as posture actually goes bad.
             should_flicker = False
             if self.low_annoyance_var.get():
-                if self.posture_is_bad and (
-                    time.time() - self.bad_posture_start_time
-                    >= self.settings["grace_period"]
-                ):
+                if self.posture_is_bad:
                     should_flicker = True
                 if data.get("face_touching") and (
                     time.time() - self.face_touch_start_time >= self.face_touch_grace

@@ -56,14 +56,17 @@ class RemindersFrame(ctk.CTkScrollableFrame):
             anchor="w",
         ).pack(side="left", padx=15, pady=12)
 
-        self.master_checkbox = ctk.CTkCheckBox(
+        self.master_checkbox = ctk.CTkSwitch(
             master_container,
-            text=" ",
+            text="",
             command=self.controller.update_settings,
             variable=self.controller.reminder_var,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            corner_radius=6,
+            fg_color="#FFFFFF",
+            progress_color=COLORS["accent"],
+            border_width=1,
+            border_color=COLORS["border"],
+            button_hover_color=COLORS["accent_hover"],
+            width=44,
         )
         self.master_checkbox.pack(side="right", padx=15)
 
@@ -177,16 +180,17 @@ class RemindersFrame(ctk.CTkScrollableFrame):
         item_frame.pack(fill="x", padx=5, pady=4)
 
         check_var = ctk.BooleanVar(value=reminder["enabled"])
-        checkbox = ctk.CTkCheckBox(
+        checkbox = ctk.CTkSwitch(
             item_frame,
             text="",
             variable=check_var,
             command=lambda: self.toggle_reminder(index, check_var.get()),
-            width=24,
-            height=24,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            corner_radius=6,
+            width=40,
+            fg_color="#FFFFFF",
+            progress_color=COLORS["accent"],
+            border_width=1,
+            border_color=COLORS["border"],
+            button_hover_color=COLORS["accent_hover"],
         )
         checkbox.pack(side="left", padx=(10, 5))
 

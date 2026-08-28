@@ -1,7 +1,10 @@
 from unittest.mock import patch, MagicMock
 import numpy as np
 
-from shrimp_ripper.computer_vision.cv_logic import list_available_cameras
+from shrimp_ripper.computer_vision.cv_logic import (
+    CALIBRATION_MAX_FRAMES,
+    list_available_cameras,
+)
 
 
 class TestListAvailableCameras:
@@ -180,10 +183,11 @@ class TestPostureAnalyzerCameraSetup:
         assert data["score"] is None
         assert data["in_rest_mode"] is True
 
+    @patch("shrimp_ripper.computer_vision.cv_logic.time.sleep")
     @patch("shrimp_ripper.computer_vision.cv_logic.vision")
     @patch("shrimp_ripper.computer_vision.cv_logic.python")
     @patch("shrimp_ripper.computer_vision.cv_logic.cv2")
-    def test_calibrate_no_frame(self, mock_cv2, mock_python, mock_vision):
+    def test_calibrate_no_frame(self, mock_cv2, mock_python, mock_vision, mock_sleep):
         from shrimp_ripper.computer_vision.cv_logic import PostureAnalyzer
 
         mock_cap = MagicMock()
@@ -198,3 +202,6 @@ class TestPostureAnalyzerCameraSetup:
         analyzer = PostureAnalyzer(camera_index=0)
         result = analyzer.calibrate()
         assert result is None
+        # Failed reads should be paced so a not-yet-ready camera gets real
+        # wall-clock warm-up time instead of burning the frame budget instantly.
+        assert mock_sleep.call_count == CALIBRATION_MAX_FRAMES

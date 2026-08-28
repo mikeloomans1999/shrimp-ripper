@@ -4,9 +4,11 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from PIL import Image
 import numpy as np
 from shrimp_ripper.gui.constants import COLORS, FONT_FAMILY, GAMIFICATION
 from shrimp_ripper.gui.utils import enable_scroll_propagation
+from shrimp_ripper.utils import get_resource_path
 
 plt.rcParams["font.family"] = "sans-serif"
 
@@ -16,6 +18,7 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         super().__init__(master, fg_color="transparent", **kwargs)
         self.controller = controller
         self._drag_data = None
+        self._level_icon_cache = {}
 
         title = ctk.CTkLabel(
             self,
@@ -246,6 +249,23 @@ class DashboardFrame(ctk.CTkScrollableFrame):
 
         return container, (canvas, score_text_id, label_text_id), canvas
 
+    def _load_level_icon(self, level):
+        """Returns the level-up icon as a CTkImage, cached per level.
+
+        Rendered as a pre-baked PNG rather than drawing the emoji as text:
+        Tk can't render color emoji fonts (like Noto Color Emoji) on this
+        platform at all - it falls back to the "notdef" tofu glyph - so the
+        actual pixels are baked in at asset-creation time instead of relying
+        on Tk's font rendering for it.
+        """
+        if level not in self._level_icon_cache:
+            path = get_resource_path(f"shrimp_ripper/gui/icons/levels/level_{level}.png")
+            image = Image.open(path)
+            self._level_icon_cache[level] = ctk.CTkImage(
+                light_image=image, dark_image=image, size=(32, 32)
+            )
+        return self._level_icon_cache[level]
+
     def _build_gamification_panel(self, parent):
         frame = ctk.CTkFrame(
             parent,
@@ -270,8 +290,8 @@ class DashboardFrame(ctk.CTkScrollableFrame):
 
         self.shrimp_emoji_label = ctk.CTkLabel(
             header,
-            text="🌱",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=32),
+            text="",
+            image=self._load_level_icon(1),
         )
         self.shrimp_emoji_label.pack(side="right")
 
@@ -556,7 +576,7 @@ class DashboardFrame(ctk.CTkScrollableFrame):
         next_lv_data = next((l for l in levels if l["level"] == level + 1), None)
 
         self.level_badge.configure(text=f"Lv.{level}")
-        self.shrimp_emoji_label.configure(text=lv_data["emoji"])
+        self.shrimp_emoji_label.configure(image=self._load_level_icon(lv_data["level"]))
         self.shrimp_title_label.configure(text=lv_data["title"])
 
         if next_lv_data:

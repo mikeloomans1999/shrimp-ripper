@@ -59,17 +59,18 @@ class FeedFrame(ctk.CTkFrame):
         )
         self.track_button.pack(side="left", padx=(0, 20))
 
-        self.video_checkbox = ctk.CTkCheckBox(
+        self.video_checkbox = ctk.CTkSwitch(
             controls_frame,
             text="Show Camera Feed",
             variable=self.controller.video_var,
             command=self.controller.update_settings,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14),
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["text_body"],
+            fg_color="#FFFFFF",
+            progress_color=COLORS["accent"],
+            border_width=1,
             border_color=COLORS["border"],
-            corner_radius=6,
+            button_hover_color=COLORS["accent_hover"],
+            text_color=COLORS["text_body"],
         )
         self.video_checkbox.pack(side="left", padx=10)
 
@@ -131,6 +132,9 @@ class FeedFrame(ctk.CTkFrame):
             self.video_label.configure(
                 image=None, text=status_text, text_color=text_color
             )
+
+    def show_loading_image(self, ctk_image):
+        self.video_label.configure(image=ctk_image, text="")
 
     def update_status(self, text, color=None):
         if color is None:

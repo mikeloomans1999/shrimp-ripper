@@ -47,6 +47,8 @@ datas = [
     ("shrimp_ripper/fonts/DejaVuSans-Bold.ttf", "shrimp_ripper/fonts/"),
     ("shrimp_ripper/fonts/arialbd.ttf", "shrimp_ripper/fonts/"),
     ("shrimp_ripper/audio/posture_tone.wav", "shrimp_ripper/audio/"),
+    ("shrimp_ripper/gui/icons/levels/*.png", "shrimp_ripper/gui/icons/levels/"),
+    ("shrimp_ripper/gui/icons/spinner/*.png", "shrimp_ripper/gui/icons/spinner/"),
     ("shrimp_ripper/gui/icon.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon-512.png", "shrimp_ripper/gui/"),
     ("shrimp_ripper/gui/icon.svg", "shrimp_ripper/gui/"),
