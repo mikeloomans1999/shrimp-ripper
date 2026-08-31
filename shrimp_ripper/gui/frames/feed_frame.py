@@ -123,15 +123,23 @@ class FeedFrame(ctk.CTkFrame):
                 # optional Tk bridge; the PyInstaller spec includes it explicitly.
                 self.controller.video_var.set(False)
                 self.controller.settings["show_video"] = False
+                self._clear_video_image()
                 self.video_label.configure(
-                    image=None,
                     text="Camera preview unavailable",
                     text_color=COLORS["danger_text"],
                 )
         else:
-            self.video_label.configure(
-                image=None, text=status_text, text_color=text_color
-            )
+            self._clear_video_image()
+            self.video_label.configure(text=status_text, text_color=text_color)
+
+    def _clear_video_image(self):
+        # CTkLabel.configure(image=None) is a no-op in customtkinter - its
+        # internal _update_image() only pushes a new image to the underlying
+        # tkinter.Label, never clears one. Without reaching into the wrapped
+        # label directly, the last image set (spinner frame or camera frame)
+        # stays frozen on screen even after switching to text-only status.
+        self.video_label.configure(image=None)
+        self.video_label._label.configure(image="")
 
     def show_loading_image(self, ctk_image):
         self.video_label.configure(image=ctk_image, text="")

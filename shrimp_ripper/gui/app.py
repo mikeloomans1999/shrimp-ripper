@@ -135,6 +135,7 @@ class ShrimpRipperApp(ctk.CTk):
         self.last_db_save_time = time.time()
         self._current_tk_icon = None
         self._last_icon_score = -1
+        self._last_tray_update = 0.0
         self._score_popup = None
         self._loading_label = None
         self._active_tab = "feed"
@@ -957,11 +958,24 @@ class ShrimpRipperApp(ctk.CTk):
         """Updates the tray icon and taskbar icon with the current score."""
         score_int = int(self.current_score)
         score_text = f"{score_int}%"
-        
+
         # Only update if the score changed or if we are flickering
         if self._last_icon_score != score_int or self.is_flickering:
+            # pystray's GTK/AppIndicator backend writes a fresh temp PNG and
+            # reloads it through the icon theme on every set_icon() call.
+            # While flickering, update_video() calls this once per video
+            # frame (5+/sec) - faster than the panel host can keep up with,
+            # which spams "gtk_widget_get_scale_factor: assertion
+            # 'GTK_IS_WIDGET' failed" GTK-CRITICAL warnings. Throttling to a
+            # steady ~2.5Hz still reads as a flicker but stays well within
+            # what the panel can actually redraw.
+            now = time.time()
+            if now - self._last_tray_update < 0.4:
+                return
+            self._last_tray_update = now
+
             self._last_icon_score = score_int
-            
+
             if self.tray_icon:
                 if self.is_flickering:
                     self.flicker_phase = not self.flicker_phase
